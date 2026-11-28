@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import pathlib
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -74,15 +75,133 @@ class Owner(unittest.TestCase):
 class NeedsInput(unittest.TestCase):
     def test_values_measured_with_an_input_match(self):
         for value in ('Android 16 | Signal 8.35.4, with the recovery key | 7 rows',
-                      'iOS 14.3 | encrypted iTunes backup | 12 rows'):
+                      'iOS 14.3 | encrypted iTunes backup | 12 rows',
+                      'Desktop app, credential supplied | 5 rows',
+                      'Windows 11 | 12 rows (with --windows-user-password)',
+                      'iOS 18 | 1 row (run with --keychain)',
+                      'test volume; run -t raw on disk.vhd | 4 rows',
+                      'flash image inside the zip, run as raw input | 1 row'):
             with self.subTest(value=value):
                 self.assertTrue(recheck.NEEDS_INPUT_RE.search(value))
 
     def test_plain_counts_do_not_match(self):
         for value in ('iOS 14.3 | 42 rows', 'Android 14 | 3 rows', 'with a keyboard | 2 rows',
-                      'iTunes backup | 38 rows'):
+                      'iTunes backup | 38 rows', 'Head unit, via -t iva | 507 rows',
+                      'raw flash image | 0 rows, no config file in the listing'):
             with self.subTest(value=value):
                 self.assertFalse(recheck.NEEDS_INPUT_RE.search(value))
+
+
+
+LOG = """[1/4] good [mod_a] artifact started at 01:00:00 UTC
+Found 3 records
+good [mod_a] artifact completed in 0.1s
+
+[2/4] empty [mod_a] artifact started at 01:00:01 UTC
+No file found
+empty [mod_a] artifact completed in 0.0s
+
+[-] broken [mod_b] artifact started at 01:00:02 UTC
+Reading broken artifact had errors!
+Exception Traceback: Traceback (most recent call last):
+  File "x.py", line 1, in broken
+AttributeError: 'Walker' object has no attribute 'gone'
+
+broken [mod_b] artifact failed after 0.0s
+
+[3/4] needs_dep [mod_c] artifact started at 01:00:03 UTC
+ModuleNotFoundError: No module named 'somelib'
+needs_dep [mod_c] artifact failed after 0.0s
+
+[-] gated [mod_e] artifact started at 01:00:05 UTC
+KeyError: 'keychain'
+gated [mod_e] artifact failed after 0.0s
+
+[-] bare [mod_f] artifact started at 01:00:06 UTC
+ImportError
+bare [mod_f] artifact failed after 0.0s
+
+[4/4] cut_off [mod_d] artifact started at 01:00:04 UTC
+"""
+
+MODULES = {
+    'mod_a.py': "__artifacts_v2__ = {'good': {'sample_data': {'k1': 'x | 3 rows'}},"
+                " 'empty': {'sample_data': {'k1': 'x | 0 rows'}}}\n",
+    'mod_b.py': "__artifacts_v2__ = {'broken': {'sample_data': {'k1': 'x | 0 rows'}}}\n",
+    'mod_c.py': "__artifacts_v2__ = {'needs_dep': {'sample_data': {'k1': 'x | 2 rows'}}}\n",
+    'mod_d.py': "__artifacts_v2__ = {'cut_off': {'sample_data': {'k2': 'x | 1 row'}}}\n",
+    'mod_e.py': "__artifacts_v2__ = {'gated': {'sample_data': {'k1': 'x | 2 rows (run with --keychain)'}}}\n",
+    'mod_f.py': "__artifacts_v2__ = {'bare': {'sample_data': {'k1': 'x | 1 row'}}}\n",
+}
+
+
+class ToolLog(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.tree = pathlib.Path(self.dir.name)
+        (self.tree / 'scripts' / 'artifacts').mkdir(parents=True)
+        for name, text in MODULES.items():
+            (self.tree / 'scripts' / 'artifacts' / name).write_text(text)
+        recheck.sample_values.cache_clear()
+
+    def tearDown(self):
+        self.dir.cleanup()
+        recheck.sample_values.cache_clear()
+
+    def test_blocks(self):
+        blocks = recheck.parse_tool_log(LOG)
+        self.assertFalse(blocks['good']['failed'])
+        self.assertTrue(blocks['empty']['no_file'])
+        self.assertTrue(blocks['broken']['failed'])
+        self.assertIn('AttributeError', blocks['broken']['error'])
+        self.assertTrue(blocks['cut_off']['failed'], 'a block that never ends is not a pass')
+
+    def test_findings_sort_crashes_environment_and_hollow_zeros(self):
+        crashes, hollow, environment = recheck.tool_log_findings(self.tree, 'k1', recheck.parse_tool_log(LOG))
+        self.assertEqual([c['artifact'] for c in crashes], ['broken'])
+        self.assertEqual([e['artifact'] for e in environment], ['bare', 'needs_dep'],
+                         'a bare ImportError line is an environment error; a gated count is skipped')
+        self.assertEqual([h['artifact'] for h in hollow], ['empty'])
+        self.assertEqual(crashes[0]['module'], 'mod_b.py', 'module spelled as the issue marker spells it')
+
+    def test_an_unfinished_block_counts_as_raised(self):
+        crashes, _, _ = recheck.tool_log_findings(self.tree, 'k2', recheck.parse_tool_log(LOG))
+        self.assertEqual([c['artifact'] for c in crashes], ['cut_off'])
+
+    def test_a_crash_on_a_trusted_key_is_filed(self):
+        crash = {'module': 'mod_b.py', 'artifact': 'broken', 'key': 'k1', 'declared': 0,
+                 'error': "AttributeError: '/private/case/evidence.db' has no attribute"}
+        made = []
+
+        def fake(cmd, **kw):
+            made.append(cmd)
+            return Done('[]' if 'list' in cmd else 'https://example.invalid/1')
+        with patch.object(recheck, 'run', side_effect=fake):
+            recheck.file_issues('example-owner', 'DLEAPP', 'abc',
+                                [{'status': 'drifted', 'drifts': [], 'crashes': [crash]}], False)
+        body = next(c for c in made if 'create' in c)
+        text = body[body.index('--body') + 1]
+        self.assertIn('the artifact raised AttributeError', text)
+        self.assertNotIn('evidence.db', text, 'the exception message stays local')
+        self.assertIn(recheck.MARKER.format(module='mod_b.py'), text)
+
+
+class Report(unittest.TestCase):
+    def test_a_crash_on_an_untrusted_key_is_reported(self):
+        crash = {'module': 'mod_b.py', 'artifact': 'broken', 'key': 'k1', 'declared': 0, 'error': 'AttributeError: x'}
+        result = {'key': 'k1', 'status': 'could not check', 'drifts': [], 'crashes': [crash], 'hollow': [],
+                  'tool_log': None, 'run_errors': ['ERROR x'], 'exit': 1, 'seconds': 1}
+        with tempfile.TemporaryDirectory() as d:
+            recheck.write_report(pathlib.Path(d), 'DLEAPP', 'abc', [result], [], [], [])
+            text = (pathlib.Path(d) / 'report.md').read_text()
+        self.assertIn('broken on k1: declares 0, the artifact raised AttributeError: x', text)
+        self.assertIn('## Tool run log missing', text)
+
+
+class NotRegisteredNoise(unittest.TestCase):
+    def test_the_line_names_the_key(self):
+        line = "ERROR    corpus 'other_key' is cited by 3 artifact(s) but is not in the registry (first: a.py:a)"
+        self.assertEqual(recheck.NOT_REGISTERED_RE.search(line).group('key'), 'other_key')
 
 
 if __name__ == '__main__':

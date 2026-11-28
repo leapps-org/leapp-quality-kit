@@ -54,8 +54,25 @@ trusted key, and lists any unconfirmed drift for that module beside it. Drift on
 files nothing. Each issue body ends with a hidden marker `<!-- number-recheck module=NAME -->`, and a
 module with an open issue carrying its marker is skipped, so repeated runs do not file duplicates.
 `--dry-run` prints what would be filed. A count declared for a run with an input the unattended run
-does not have (a `sample_data` value matching "with the ... key" or "encrypted iTunes backup") is listed under "needs an input"
-and never filed.
+does not have is listed under "needs an input" and never filed. The check reads that from the
+`sample_data` value only: "with the ... key", "encrypted iTunes backup", "credential supplied", a
+tool option ("with --keychain"), "run -t raw on <file>" or "run as raw input". A condition stated
+only in the notes is not seen, so put it in the value.
+
+## The tool run log
+
+The validator leaves the tool's own run log in each key's `tmp` folder, and the re-check reads it per
+artifact (the "artifact started", "artifact completed" and "artifact failed after" lines every core
+prints):
+
+- An artifact that raised, or whose block never ended, on a key it declares a count for makes the key
+  "drifted" and is filed with its module, even when the declared count was 0. A `ModuleNotFoundError`
+  or `ImportError` is this Mac's environment, so that key becomes "could not check" instead.
+- A declared 0 from an artifact that logged "No file found" still matches, but is counted per module
+  in the report, because it checks nothing. A drift to 0 says so when the artifact logged it.
+- A key with no tool log is listed, so the two checks above are never read as passed for it.
+
+A key one registry holds is not reported as "not in the registry" by the run of a key from another.
 
 ## Weekly run
 
