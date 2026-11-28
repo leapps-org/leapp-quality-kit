@@ -22,6 +22,7 @@ import argparse
 import ast
 import concurrent.futures
 import datetime
+import functools
 import json
 import os
 import re
@@ -40,6 +41,7 @@ CORPUS_ROOTS = None
 MISMATCH_RE = re.compile(r"ERROR\s+(?P<module>[^:\s]+):(?P<artifact>\S+) declares (?P<declared>\d+) "
                          r"row\(s\) for '(?P<key>[^']+)' but the run's LAVA output holds (?P<actual>\d+)")
 SUMMARY_RE = re.compile(r"(\d+) error\(s\), (\d+) warning\(s\)")
+NOT_REGISTERED_RE = re.compile(r"corpus '(?P<key>[^']+)' is cited by \d+ artifact\(s\) but is not in the registry")
 
 
 def run(cmd, **kw):
@@ -101,15 +103,21 @@ def cited_keys(tree):
     return counts
 
 
-# A count measured with an input the unattended run does not have: "with the recovery key", or an
-# encrypted iTunes backup read with its password.
-NEEDS_INPUT_RE = re.compile(r"\bwith (?:the|a|an) [^|]*\bkey\b|\bencrypted iTunes backup\b", re.I)
+# A count measured with an input the unattended run does not have: "with the recovery key", an
+# encrypted iTunes backup read with its password, "credential supplied", a tool option such as
+# "with --keychain", or a different input named as "run -t raw on <file>" or "run as raw input".
+NEEDS_INPUT_RE = re.compile(r"\bwith (?:the|a|an) [^|]*\bkey\b|\bencrypted iTunes backup\b"
+                            r"|\bcredential supplied\b|\bwith --[a-z][\w-]*|\brun -t \w+ on\b"
+                            r"|\brun as raw input\b", re.I)
+# The validator's own row-count read (validate_sample_data.py ROW_COUNT_RE, first match wins).
+ROW_COUNT_RE = re.compile(r"(\d[\d,]*)\s+rows?\b", re.I)
 
 
-def conditional_counts(tree):
-    """(module file, artifact key, corpus key) for every sample_data value declared for a run with an
-    input the unattended run does not have, such as "with the recovery key"."""
-    out = set()
+@functools.lru_cache(maxsize=None)
+def sample_values(tree):
+    """(module file, artifact key, corpus key, value) for every sample_data value the core declares.
+    Read once per tree; the tree is a detached worktree nobody edits during the run."""
+    out = []
     for path in sorted((tree / "scripts" / "artifacts").glob("*.py")):
         try:
             module = ast.parse(path.read_text(encoding="utf-8"))
@@ -123,9 +131,76 @@ def conditional_counts(tree):
                     continue
                 for art, info in block.items():
                     for key, value in ((info.get("sample_data") or {}) if isinstance(info, dict) else {}).items():
-                        if NEEDS_INPUT_RE.search(str(value)):
-                            out.add((path.name, art, key))
+                        out.append((path.name, art, key, str(value)))
+    return tuple(out)
+
+
+def conditional_counts(tree):
+    """(module file, artifact key, corpus key) for every sample_data value declared for a run with an
+    input the unattended run does not have, such as "with the recovery key"."""
+    return {(m, a, k) for m, a, k, v in sample_values(tree) if NEEDS_INPUT_RE.search(v)}
+
+
+def declared_counts(tree, key):
+    """artifact key -> (module file, declared row count) for one corpus key, read as the validator reads it."""
+    out = {}
+    for module, art, k, value in sample_values(tree):
+        match = ROW_COUNT_RE.search(value) if k == key else None
+        if match:
+            out[art] = (module, int(match.group(1).replace(",", "")))
     return out
+
+
+# The per-artifact lines every core's main script logs (aleapp.py, ileapp.py, rleapp.py, vleapp.py,
+# dleapp.py): "[n/N] name [module] artifact started at ...", or "[-] name [module] ..." for the
+# unnumbered ones, then "name [module] artifact completed in ..." or "... artifact failed after ...".
+STARTED_RE = re.compile(r"^\[(?:\d+/\d+|-)\] (?P<art>\S+) \[(?P<module>[^\]]+)\] artifact started at ")
+ENDED_RE = re.compile(r"^(?P<art>\S+) \[(?P<module>[^\]]+)\] artifact (?P<how>completed in|failed after) ")
+EXCEPTION_RE = re.compile(r"^(?P<name>[A-Za-z_][\w.]*(?:Error|Exception|Interrupt)):")
+ENVIRONMENT_ERRORS = ("ModuleNotFoundError", "ImportError")
+
+
+def parse_tool_log(text):
+    """artifact key -> {"module", "failed", "no_file", "error"} from a tool run log. An artifact whose
+    block never ends is recorded as failed."""
+    out, current = {}, None
+    for line in text.splitlines():
+        started = STARTED_RE.match(line)
+        if started:
+            current = started.group("art")
+            out[current] = {"module": started.group("module"), "failed": True, "no_file": False, "error": None}
+            continue
+        if current is None:
+            continue
+        ended = ENDED_RE.match(line)
+        if ended and ended.group("art") == current:
+            out[current]["failed"] = ended.group("how") == "failed after"
+            current = None
+            continue
+        if line.strip() == "No file found":
+            out[current]["no_file"] = True
+        exception = EXCEPTION_RE.match(line.strip())
+        if exception:
+            out[current]["error"] = line.strip()[:300]
+    return out
+
+
+def tool_log_findings(tree, key, blocks):
+    """Crashes and hollow zeros among the artifacts that declare a count for this key, from
+    parse_tool_log's blocks. Returns (crashes, hollow, environment), each a list of dicts."""
+    crashes, hollow, environment = [], [], []
+    for art, (module, declared) in sorted(declared_counts(tree, key).items()):
+        block = blocks.get(art)
+        if block is None:
+            continue
+        row = {"module": module, "artifact": art, "key": key, "declared": declared, "error": block["error"]}
+        if block["failed"]:
+            raised = EXCEPTION_RE.match(block["error"] or "")
+            name = raised.group("name") if raised else ""
+            (environment if name.split(".")[-1] in ENVIRONMENT_ERRORS else crashes).append(row)
+        elif declared == 0 and block["no_file"]:
+            hollow.append(row)
+    return crashes, hollow, environment
 
 
 def check_key(tree, key, registry, workdir, userbase):
@@ -152,16 +227,40 @@ def check_key(tree, key, registry, workdir, userbase):
                     if "ERROR" in line and not MISMATCH_RE.search(line) and f"--run '{key}'" not in line]
     compared = re.search(rf"--run '{re.escape(key)}': compared (\d+) artifact", text)
     summary = SUMMARY_RE.search(text)
+    # The tool's own run log, which the validator leaves in TMPDIR: an artifact that raised, and a
+    # declared 0 from an artifact that found no input file, are visible only there.
+    logs = sorted((keydir / "tmp").glob(f"*-validate-{key}.log"))
+    crashes, hollow, environment = [], [], []
+    if logs:
+        blocks = parse_tool_log(logs[-1].read_text(encoding="utf-8", errors="replace"))
+        crashes, hollow, environment = tool_log_findings(tree, key, blocks)
+        run_lines += [f"--run '{key}': {e['artifact']} raised {e['error'] or 'an error'} "
+                      "(a dependency this Mac lacks, so its count says nothing)" for e in environment]
+        for d in drifts + needs_input:
+            block = blocks.get(d["artifact"])
+            if d["actual"] == "0" and block and block["no_file"]:
+                d["no_file"] = True
     if run_lines or compared is None or summary is None:
         status = "could not check"
-    elif drifts:
+    elif drifts or crashes:
         status = "drifted"
     else:
         status = "matched"
     return {"key": key, "registry": str(registry), "status": status, "seconds": seconds,
             "exit": done.returncode, "compared": int(compared.group(1)) if compared else None,
-            "drifts": drifts, "needs_input": needs_input, "run_errors": run_lines[:25], "other_errors": other_errors[:25],
+            "drifts": drifts, "needs_input": needs_input, "crashes": crashes, "hollow": hollow,
+            "tool_log": str(logs[-1]) if logs else None,
+            "run_errors": run_lines[:25], "other_errors": other_errors[:25],
             "log": str(keydir / "validate.log")}
+
+
+def drift_line(d, prefix=""):
+    tail = " (the artifact logged No file found)" if d.get("no_file") else ""
+    return f"- {prefix}{d['artifact']} on {d['key']}: declares {d['declared']}, main gives {d['actual']}{tail}"
+
+
+def crash_line(c, prefix=""):
+    return f"- {prefix}{c['artifact']} on {c['key']}: declares {c['declared']}, the artifact raised {c['error'] or 'an error'}"
 
 
 def write_report(out, core, commit, results, missing, dupes, structure_errors):
@@ -180,19 +279,42 @@ def write_report(out, core, commit, results, missing, dupes, structure_errors):
         for module in sorted(modules):
             lines.append(f"### {module}")
             for d in sorted(modules[module], key=lambda x: (x["artifact"], x["key"])):
-                lines.append(f"- {d['artifact']} on {d['key']}: declares {d['declared']}, main gives {d['actual']}")
+                lines.append(drift_line(d))
             lines.append("")
+    crashed = [c for r in by_status["drifted"] for c in r.get("crashes", [])]
+    if crashed:
+        lines += ["## Artifacts that raised an error on a key they declare a count for", ""]
+        for c in sorted(crashed, key=lambda x: (x["module"], x["artifact"], x["key"])):
+            lines.append(crash_line(c, f"{c['module']} "))
+        lines.append("")
     needs = [(r["key"], d) for r in results for d in r.get("needs_input", [])]
     if needs:
         lines += ["## Counts declared for an input the run did not have (not checked)", ""]
         for key, d in sorted(needs, key=lambda x: (x[1]["module"], x[1]["artifact"], x[0])):
             lines.append(f"- {d['module']} {d['artifact']} on {key}: declares {d['declared']}, run gave {d['actual']}")
         lines.append("")
-    unconfirmed = [(r["key"], d) for r in by_status["could not check"] for d in r["drifts"]]
+    hollow = [h for r in results if r["status"] != "could not check" for h in r.get("hollow", [])]
+    if hollow:
+        lines += ["## Declared 0 where the artifact logged No file found (matched, but checks nothing)", "",
+                  f"{len(hollow)} row(s). Per module, the row and key counts; every row is in results.json.", ""]
+        per = {}
+        for h in hollow:
+            per.setdefault(h["module"], []).append(h)
+        for module in sorted(per):
+            lines.append(f"- {module}: {len(per[module])} row(s) on {len({h['key'] for h in per[module]})} key(s)")
+        lines.append("")
+    no_log = [r["key"] for r in results if r["status"] != "could not check" and not r.get("tool_log")]
+    if no_log:
+        lines += ["## Tool run log missing (artifact errors and missing input files not checked)", ""] + \
+                 [f"- {k}" for k in sorted(no_log)] + [""]
+    unconfirmed = [(r["key"], d) for r in by_status["could not check"] for d in r["drifts"] + r.get("crashes", [])]
     if unconfirmed:
         lines += ["## Drift on keys whose run was not trusted (unconfirmed)", ""]
         for key, d in sorted(unconfirmed, key=lambda x: (x[1]["module"], x[1]["artifact"], x[0])):
-            lines.append(f"- {d['module']} {d['artifact']} on {key}: declares {d['declared']}, main gives {d['actual']}")
+            lines.append(drift_line(d, f"{d['module']} "))
+        for c in sorted((c for r in by_status["could not check"] for c in r.get("crashes", [])),
+                        key=lambda x: (x["module"], x["artifact"], x["key"])):
+            lines.append(crash_line(c, f"{c['module']} "))
         lines.append("")
     if by_status["could not check"]:
         lines += ["## Could not check", ""]
@@ -227,7 +349,7 @@ def file_issues(owner, core, commit, results, dry_run):
         bucket = trusted if r["status"] == "drifted" else unconfirmed if r["status"] == "could not check" else None
         if bucket is None:
             continue
-        for d in r["drifts"]:
+        for d in r["drifts"] + r.get("crashes", []):
             bucket.setdefault(d["module"], []).append(d)
     filed = []
     for module in sorted(trusted):
@@ -241,15 +363,16 @@ def file_issues(owner, core, commit, results, dry_run):
             print(f"  {module}: open issue already exists, not filed")
             continue
         lines = [f"Found by the number re-check on main at {commit}.", ""]
-        for d in sorted(trusted[module], key=lambda x: (x["artifact"], x["key"])):
-            lines.append(f"- {d['artifact']} on {d['key']}: declares {d['declared']}, main gives {d['actual']}")
+        for d in sorted(trusted[module], key=lambda x: (x["artifact"], x["key"], "error" in x)):
+            lines.append(crash_line(d) if "error" in d else drift_line(d))
         extra = unconfirmed.get(module, [])
         if extra:
             lines += ["", "On keys whose run was not trusted (unconfirmed):", ""]
-            for d in sorted(extra, key=lambda x: (x["artifact"], x["key"])):
-                lines.append(f"- {d['artifact']} on {d['key']}: declares {d['declared']}, main gives {d['actual']}")
+            for d in sorted(extra, key=lambda x: (x["artifact"], x["key"], "error" in x)):
+                lines.append(crash_line(d) if "error" in d else drift_line(d))
         lines += ["", "Find the cause first: a deliberate change that left sample_data behind (update the counts "
-                  "and any notes that quote them), or a regression (fix the code).", "", marker]
+                  "and any notes that quote them), or a regression (fix the code). An artifact that raised is "
+                  "a regression until shown otherwise; its traceback is in the tool run log of that key.", "", marker]
         title = f"{module.removesuffix('.py')}: sample_data counts differ from main (number re-check)"
         if dry_run:
             print(f"  would file: {title}")
@@ -326,8 +449,12 @@ def main():
             for f in concurrent.futures.as_completed(futures):
                 r = f.result()
                 results.append(r)
-                print(f"  {r['key']}: {r['status']} ({len(r['drifts'])} drift, {r['seconds']} s)", flush=True)
-        structure = sorted({e for r in results for e in r["other_errors"]})
+                print(f"  {r['key']}: {r['status']} ({len(r['drifts'])} drift, {len(r['crashes'])} raised, "
+                      f"{r['seconds']} s)", flush=True)
+        # Each key runs against the registry that holds it, so the validator reports every key of the
+        # other registries as "not in the registry". A key that some registry holds is not missing.
+        structure = sorted({e for r in results for e in r["other_errors"]
+                            if not ((m := NOT_REGISTERED_RE.search(e)) and m.group("key") in reg_of)})
         write_report(out, args.core, commit, results, missing, dupes, structure)
         print(f"report: {out / 'report.md'}")
         if args.file_issues:
