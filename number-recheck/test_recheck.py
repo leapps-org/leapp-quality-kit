@@ -113,6 +113,14 @@ broken [mod_b] artifact failed after 0.0s
 ModuleNotFoundError: No module named 'somelib'
 needs_dep [mod_c] artifact failed after 0.0s
 
+[-] gated [mod_e] artifact started at 01:00:05 UTC
+KeyError: 'keychain'
+gated [mod_e] artifact failed after 0.0s
+
+[-] bare [mod_f] artifact started at 01:00:06 UTC
+ImportError
+bare [mod_f] artifact failed after 0.0s
+
 [4/4] cut_off [mod_d] artifact started at 01:00:04 UTC
 """
 
@@ -122,6 +130,8 @@ MODULES = {
     'mod_b.py': "__artifacts_v2__ = {'broken': {'sample_data': {'k1': 'x | 0 rows'}}}\n",
     'mod_c.py': "__artifacts_v2__ = {'needs_dep': {'sample_data': {'k1': 'x | 2 rows'}}}\n",
     'mod_d.py': "__artifacts_v2__ = {'cut_off': {'sample_data': {'k2': 'x | 1 row'}}}\n",
+    'mod_e.py': "__artifacts_v2__ = {'gated': {'sample_data': {'k1': 'x | 2 rows (run with --keychain)'}}}\n",
+    'mod_f.py': "__artifacts_v2__ = {'bare': {'sample_data': {'k1': 'x | 1 row'}}}\n",
 }
 
 
@@ -149,7 +159,8 @@ class ToolLog(unittest.TestCase):
     def test_findings_sort_crashes_environment_and_hollow_zeros(self):
         crashes, hollow, environment = recheck.tool_log_findings(self.tree, 'k1', recheck.parse_tool_log(LOG))
         self.assertEqual([c['artifact'] for c in crashes], ['broken'])
-        self.assertEqual([e['artifact'] for e in environment], ['needs_dep'])
+        self.assertEqual([e['artifact'] for e in environment], ['bare', 'needs_dep'],
+                         'a bare ImportError line is an environment error; a gated count is skipped')
         self.assertEqual([h['artifact'] for h in hollow], ['empty'])
         self.assertEqual(crashes[0]['module'], 'mod_b.py', 'module spelled as the issue marker spells it')
 
@@ -158,7 +169,8 @@ class ToolLog(unittest.TestCase):
         self.assertEqual([c['artifact'] for c in crashes], ['cut_off'])
 
     def test_a_crash_on_a_trusted_key_is_filed(self):
-        crash = {'module': 'mod_b.py', 'artifact': 'broken', 'key': 'k1', 'declared': 0, 'error': 'AttributeError: x'}
+        crash = {'module': 'mod_b.py', 'artifact': 'broken', 'key': 'k1', 'declared': 0,
+                 'error': "AttributeError: '/private/case/evidence.db' has no attribute"}
         made = []
 
         def fake(cmd, **kw):
@@ -169,8 +181,21 @@ class ToolLog(unittest.TestCase):
                                 [{'status': 'drifted', 'drifts': [], 'crashes': [crash]}], False)
         body = next(c for c in made if 'create' in c)
         text = body[body.index('--body') + 1]
-        self.assertIn('the artifact raised AttributeError: x', text)
+        self.assertIn('the artifact raised AttributeError', text)
+        self.assertNotIn('evidence.db', text, 'the exception message stays local')
         self.assertIn(recheck.MARKER.format(module='mod_b.py'), text)
+
+
+class Report(unittest.TestCase):
+    def test_a_crash_on_an_untrusted_key_is_reported(self):
+        crash = {'module': 'mod_b.py', 'artifact': 'broken', 'key': 'k1', 'declared': 0, 'error': 'AttributeError: x'}
+        result = {'key': 'k1', 'status': 'could not check', 'drifts': [], 'crashes': [crash], 'hollow': [],
+                  'tool_log': None, 'run_errors': ['ERROR x'], 'exit': 1, 'seconds': 1}
+        with tempfile.TemporaryDirectory() as d:
+            recheck.write_report(pathlib.Path(d), 'DLEAPP', 'abc', [result], [], [], [])
+            text = (pathlib.Path(d) / 'report.md').read_text()
+        self.assertIn('broken on k1: declares 0, the artifact raised AttributeError: x', text)
+        self.assertIn('## Tool run log missing', text)
 
 
 class NotRegisteredNoise(unittest.TestCase):

@@ -156,7 +156,7 @@ def declared_counts(tree, key):
 # unnumbered ones, then "name [module] artifact completed in ..." or "... artifact failed after ...".
 STARTED_RE = re.compile(r"^\[(?:\d+/\d+|-)\] (?P<art>\S+) \[(?P<module>[^\]]+)\] artifact started at ")
 ENDED_RE = re.compile(r"^(?P<art>\S+) \[(?P<module>[^\]]+)\] artifact (?P<how>completed in|failed after) ")
-EXCEPTION_RE = re.compile(r"^(?P<name>[A-Za-z_][\w.]*(?:Error|Exception|Interrupt)):")
+EXCEPTION_RE = re.compile(r"^(?P<name>[A-Za-z_][\w.]*(?:Error|Exception|Interrupt))(?::|$)")
 ENVIRONMENT_ERRORS = ("ModuleNotFoundError", "ImportError")
 
 
@@ -189,9 +189,12 @@ def tool_log_findings(tree, key, blocks):
     """Crashes and hollow zeros among the artifacts that declare a count for this key, from
     parse_tool_log's blocks. Returns (crashes, hollow, environment), each a list of dicts."""
     crashes, hollow, environment = [], [], []
+    conditional = conditional_counts(tree)
     for art, (module, declared) in sorted(declared_counts(tree, key).items()):
         block = blocks.get(art)
-        if block is None:
+        # A count that needs an input this run lacks is reported on the needs-input path; the
+        # artifact failing for want of that input says nothing about a regression.
+        if block is None or (module, art, key) in conditional:
             continue
         row = {"module": module, "artifact": art, "key": key, "declared": declared, "error": block["error"]}
         if block["failed"]:
@@ -250,7 +253,7 @@ def check_key(tree, key, registry, workdir, userbase):
             "exit": done.returncode, "compared": int(compared.group(1)) if compared else None,
             "drifts": drifts, "needs_input": needs_input, "crashes": crashes, "hollow": hollow,
             "tool_log": str(logs[-1]) if logs else None,
-            "run_errors": run_lines[:25], "other_errors": other_errors[:25],
+            "run_errors": run_lines[:25], "other_errors": other_errors,
             "log": str(keydir / "validate.log")}
 
 
@@ -259,8 +262,14 @@ def drift_line(d, prefix=""):
     return f"- {prefix}{d['artifact']} on {d['key']}: declares {d['declared']}, main gives {d['actual']}{tail}"
 
 
-def crash_line(c, prefix=""):
-    return f"- {prefix}{c['artifact']} on {c['key']}: declares {c['declared']}, the artifact raised {c['error'] or 'an error'}"
+def crash_line(c, prefix="", message=True):
+    """message=False names only the exception class: an exception message can carry evidence
+    paths or values, so it stays in the local report and tool log and never goes into an issue."""
+    raised = c["error"] or "an error"
+    if not message:
+        match = EXCEPTION_RE.match(raised)
+        raised = match.group("name") if match else "an error"
+    return f"- {prefix}{c['artifact']} on {c['key']}: declares {c['declared']}, the artifact raised {raised}"
 
 
 def write_report(out, core, commit, results, missing, dupes, structure_errors):
@@ -303,17 +312,17 @@ def write_report(out, core, commit, results, missing, dupes, structure_errors):
         for module in sorted(per):
             lines.append(f"- {module}: {len(per[module])} row(s) on {len({h['key'] for h in per[module]})} key(s)")
         lines.append("")
-    no_log = [r["key"] for r in results if r["status"] != "could not check" and not r.get("tool_log")]
+    no_log = [r["key"] for r in results if not r.get("tool_log")]
     if no_log:
         lines += ["## Tool run log missing (artifact errors and missing input files not checked)", ""] + \
                  [f"- {k}" for k in sorted(no_log)] + [""]
-    unconfirmed = [(r["key"], d) for r in by_status["could not check"] for d in r["drifts"] + r.get("crashes", [])]
-    if unconfirmed:
+    unconfirmed = [(r["key"], d) for r in by_status["could not check"] for d in r["drifts"]]
+    unconfirmed_crashes = [c for r in by_status["could not check"] for c in r.get("crashes", [])]
+    if unconfirmed or unconfirmed_crashes:
         lines += ["## Drift on keys whose run was not trusted (unconfirmed)", ""]
         for key, d in sorted(unconfirmed, key=lambda x: (x[1]["module"], x[1]["artifact"], x[0])):
             lines.append(drift_line(d, f"{d['module']} "))
-        for c in sorted((c for r in by_status["could not check"] for c in r.get("crashes", [])),
-                        key=lambda x: (x["module"], x["artifact"], x["key"])):
+        for c in sorted(unconfirmed_crashes, key=lambda x: (x["module"], x["artifact"], x["key"])):
             lines.append(crash_line(c, f"{c['module']} "))
         lines.append("")
     if by_status["could not check"]:
@@ -364,12 +373,12 @@ def file_issues(owner, core, commit, results, dry_run):
             continue
         lines = [f"Found by the number re-check on main at {commit}.", ""]
         for d in sorted(trusted[module], key=lambda x: (x["artifact"], x["key"], "error" in x)):
-            lines.append(crash_line(d) if "error" in d else drift_line(d))
+            lines.append(crash_line(d, message=False) if "error" in d else drift_line(d))
         extra = unconfirmed.get(module, [])
         if extra:
             lines += ["", "On keys whose run was not trusted (unconfirmed):", ""]
             for d in sorted(extra, key=lambda x: (x["artifact"], x["key"], "error" in x)):
-                lines.append(crash_line(d) if "error" in d else drift_line(d))
+                lines.append(crash_line(d, message=False) if "error" in d else drift_line(d))
         lines += ["", "Find the cause first: a deliberate change that left sample_data behind (update the counts "
                   "and any notes that quote them), or a regression (fix the code). An artifact that raised is "
                   "a regression until shown otherwise; its traceback is in the tool run log of that key.", "", marker]
@@ -454,7 +463,7 @@ def main():
         # Each key runs against the registry that holds it, so the validator reports every key of the
         # other registries as "not in the registry". A key that some registry holds is not missing.
         structure = sorted({e for r in results for e in r["other_errors"]
-                            if not ((m := NOT_REGISTERED_RE.search(e)) and m.group("key") in reg_of)})
+                            if not ((m := NOT_REGISTERED_RE.search(e)) and m.group("key") in reg_of)})[:50]
         write_report(out, args.core, commit, results, missing, dupes, structure)
         print(f"report: {out / 'report.md'}")
         if args.file_issues:
