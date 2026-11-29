@@ -171,6 +171,57 @@ class TestNewFolder(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
 
 
+class TestPacketEdges(unittest.TestCase):
+
+    def test_a_form_feed_inside_a_line_is_not_a_line_break(self):
+        for separator in ('\x0c', '\u2028'):
+            with self.subTest(repr(separator)):
+                patch = ('diff --git a/t.py b/t.py\n--- a/t.py\n+++ b/t.py\n@@ -1,3 +1,5 @@\n a = 1\n'
+                         f'+b = 2  # {separator} inside\n+c = 3\n d = 4\n e = 5\n')
+                self.assertEqual(prepare.changed_lines(patch)['t.py']['added'], {2, 3})
+
+    def test_a_side_with_no_changes_is_not_read(self):
+        unread = []
+        with mock.patch.object(prepare, 'run') as run:
+            self.assertEqual(prepare.source_at('/c', 'r' * 40, 'a.py', set(), unread), '')
+        run.assert_not_called()
+        self.assertEqual(unread, [])
+
+    def test_a_failed_read_is_recorded_not_taken_for_an_empty_file(self):
+        unread = []
+        done = subprocess.CompletedProcess([], 128, stdout='', stderr='fatal: bad object')
+        with mock.patch.object(prepare, 'run', return_value=done):
+            self.assertEqual(prepare.source_at('/c', 'r' * 40, 'a.py', {3}, unread), '')
+        self.assertEqual(unread, [{'path': 'a.py', 'rev': 'r' * 40, 'error': 'fatal: bad object'}])
+
+    def test_the_file_list_comes_from_the_comparison(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def git(*args):
+                return subprocess.run(['git', '-C', folder, '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                                      check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+            git('init', '-q')
+            Path(folder, 'kept.py').write_text('a = 1\n', encoding='utf-8')
+            git('add', '.')
+            git('commit', '-q', '-m', 'one')
+            base = git('rev-parse', 'HEAD')
+            Path(folder, 'kept.py').write_text('a = 2\n', encoding='utf-8')
+            Path(folder, 'odd "name\u00e9.py').write_text('b = 1\n', encoding='utf-8')
+            git('add', '.')
+            git('commit', '-q', '-m', 'two')
+            head = git('rev-parse', 'HEAD')
+            self.assertEqual(sorted(prepare.changed_files(folder, base, head)), ['kept.py', 'odd "name\u00e9.py'])
+
+    def test_an_unread_file_is_marked_in_the_packet(self):
+        packet = {
+            'repo': 'XLEAPP', 'slug': 'owner/XLEAPP', 'checkout': '/c',
+            'pr': {'number': 5, 'url': 'u', 'title': 'T', 'body': 'B', 'author': 'a', 'files': ['tool.py']},
+            'issues': [], 'base_merged': True, 'base': 'b' * 40, 'merge_base': 'm' * 40, 'head': 'h' * 40,
+            'head_ref': 'refs/approach-review/pr-5', 'entry_points': [], 'changed_functions': {'tool.py': []},
+            'unread': [{'path': 'tool.py', 'rev': 'h' * 40, 'error': 'fatal: x'}],
+            'names': [], 'uses_at_base': {}, 'siblings': {}}
+        self.assertIn('`tool.py` at `' + 'h' * 40 + '`: NOT READ (fatal: x)', prepare.markdown(packet))
+
+
 class TestMarkdown(unittest.TestCase):
 
     def test_packet_names_the_pins_and_the_problem(self):
