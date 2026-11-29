@@ -19,7 +19,8 @@ adapt it to your own tool.
 | `unread-columns/` | During an artifact's corpus run, lists for each SQLite table it reads the columns its SQL never reads, with counts only, so the session can skip or build each one. A warning list; the gate does not read it. | A corpus with `samples.json` registries, a core checkout |
 | `schema-watch/` | Once a day, finds new corpus keys and compares the table, column and preference names of each app store in them with the same store in the keys each module cites. Files one `audit-queue` issue per changed module; findings on keys without public metadata go to a private queue file. Never blocks a merge. | A corpus with `samples.json` registries, core checkouts, `gh` |
 | `auditor-spot-check/` | Checks the auditor: about one run in ten gets a second auditor run on a copy of the module with one false sentence planted in its notes, and a ledger records caught or missed. Never touches the real PR. | Claude Code, a core's run output |
-| `agents/` | The `leapp-notes-auditor` agent: an independent read of an artifact's description, notes and headers against the code and the run output. | Claude Code |
+| `approach-review/` | Builds a packet for one PR (the issue, the diff, the changed functions, where each name is used at the base and in the other cores) for the `leapp-approach-reviewer` agent, which says whether the PR solves the problem the way the repositories already do. Advisory; the gate does not read it. | Claude Code, `gh`, core checkouts |
+| `agents/` | The `leapp-notes-auditor` agent: an independent read of an artifact's description, notes and headers against the code and the run output. The `leapp-approach-reviewer` agent, which reads an `approach-review/` packet. | Claude Code |
 
 ## Setup
 
@@ -29,7 +30,8 @@ adapt it to your own tool.
    corpus registries are, and a work folder for output. The optional keys (`attestations_dir`,
    `notes_audit`, `recheck_weekly_cores`, `unread_columns`, `private_queue`, `app_review_setup`) keep local state out of the checkout
    and are described in each folder's README.
-2. For the auditor, copy `agents/leapp-notes-auditor.md` into `~/.claude/agents/`.
+2. For the auditor and the approach reviewer, copy `agents/leapp-notes-auditor.md` and
+   `agents/leapp-approach-reviewer.md` into `~/.claude/agents/`.
 3. For the merge guard, add it as a `PreToolUse` hook in your Claude Code settings:
 
 ```json
@@ -47,7 +49,8 @@ any of the five repo lists (an empty list is fine), or if `kit_config` cannot be
 merge-shaped command is denied. Ordinary commands still run.
 
 Run the tests with `python3 -m unittest discover -s <folder>` for `review-gate`, `notes-audit`,
-`number-recheck`, `mac-pr-reviewer`, `unread-columns`, `deploy`, `auditor-spot-check` and `schema-watch`. For the Mac reviewer, see `mac-pr-reviewer/README.md`.
+`number-recheck`, `mac-pr-reviewer`, `unread-columns`, `deploy`, `auditor-spot-check`, `schema-watch` and
+`approach-review`. For the Mac reviewer, see `mac-pr-reviewer/README.md`.
 
 ## Keeping a deployed copy current
 
