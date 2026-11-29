@@ -4,7 +4,8 @@ The question the packet serves is not "does the change work" but "is this how th
 already solve this kind of problem". So besides the diff it gathers, pinned to commits:
 
 - the PR's title and body, and the body of every issue it closes (the problem as reported)
-- the base commit, and the head fetched to refs/approach-review/pr-<n> in the local checkout
+- the base commit, and the head commit, fetched from the PR's own repository (refs under
+  refs/approach-review/ in the local checkout)
 - the functions the diff changes, and the names the added lines call
 - where each of those names is used at the base commit, and in the other cores at origin/main
 - the entry points present at the base commit (command line, window, build entry point, worker)
@@ -15,14 +16,16 @@ own reading from the code.
   python3 prepare.py --repo iLEAPP --pr 2953
   python3 prepare.py --repo iLEAPP --pr 2953 --base a4b1465d
 
-The packet goes to <work_dir>/approach-review/<repo>-PR<n>-<head 7>/. Nothing is written inside a
-checkout except the fetched head ref. Prints the packet path.
+The packet goes to a new, owner-only folder <work_dir>/approach-review/<repo>-PR<n>-<head 7>-vs-<base 7>/
+(with a -2, -3 suffix when that exists). Nothing is written inside a checkout except fetched refs
+under refs/approach-review/. Prints the packet path.
 """
 import argparse
 import builtins
 import ast
 import json
 import keyword
+import os
 import re
 import subprocess
 import sys
@@ -36,7 +39,8 @@ CORES = ('iLEAPP', 'ALEAPP', 'RLEAPP', 'VLEAPP', 'DLEAPP')
 # Paths that start a run, one way or another. A fix that covers one of them and not the others is
 # the commonest way a change works in a test and not in a release.
 ENTRY_PATTERNS = ('*leapp.py', '*leappGUI.py', 'packaging/entrypoint.py', 'leapp_functions/app/run_worker.py')
-CLOSING = re.compile(r'(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+#(\d+)\b')
+CLOSING = re.compile(r'(?i)\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+'
+                     r'(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b')
 HUNK = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@')
 # Calls too common to say anything about a design: builtins and the most generic methods.
 COMMON = set(dir(builtins)) | set(keyword.kwlist) | {
@@ -56,42 +60,64 @@ def run(args, cwd=None, check=True):
     return done
 
 
-def linked_issues(body, closing_refs=()):
-    """Issue numbers the PR closes: GitHub's own list, plus "Fixes #n" forms in the body."""
-    numbers = {int(ref) for ref in closing_refs}
-    numbers.update(int(found) for found in CLOSING.findall(body or ''))
-    return sorted(numbers)
+def linked_issues(slug, body, closing_refs=()):
+    """The issues the PR closes, as sorted (owner/repo, number) pairs: GitHub's own list, which
+    names each issue's repository, plus "Fixes #n" and "Fixes owner/repo#n" in the body. A bare
+    number is the PR's own repository."""
+    found = set()
+    for ref in closing_refs:
+        repo = ref.get('repository') or {}
+        owner = (repo.get('owner') or {}).get('login')
+        name = repo.get('name')
+        found.add((f'{owner}/{name}' if owner and name else slug, int(ref['number'])))
+    for repo, number in CLOSING.findall(body or ''):
+        found.add((repo or slug, int(number)))
+    return sorted(found)
 
 
 def changed_lines(patch):
-    """{path: {'added': {new line numbers}, 'removed': {old line numbers}, 'added_text': [lines]}}."""
-    files, current, old, new = {}, None, 0, 0
+    """{path: {'added': {new line numbers}, 'removed': {old line numbers}}} from a unified diff.
+
+    A deleted file is kept under its old path, with its removed lines. Headers are read only
+    between hunks, and each hunk ends when its line counts are used up, so an added line that
+    starts with "++" or a removed one that starts with "--" is read as content."""
+    files, old_path, current = {}, None, None
+    old = new = old_left = new_left = 0
     for line in patch.splitlines():
-        if line.startswith('+++ '):
+        if old_left > 0 or new_left > 0:
+            if line.startswith('\\'):
+                continue
+            entry = files[current]
+            if line.startswith('+'):
+                entry['added'].add(new)
+                new += 1
+                new_left -= 1
+            elif line.startswith('-'):
+                entry['removed'].add(old)
+                old += 1
+                old_left -= 1
+            else:
+                old += 1
+                new += 1
+                old_left -= 1
+                new_left -= 1
+            continue
+        if line.startswith('diff --git'):
+            old_path = current = None
+        elif line.startswith('--- '):
             name = line[4:].strip()
-            current = None if name == '/dev/null' else name[2:] if name.startswith('b/') else name
+            old_path = None if name == '/dev/null' else name[2:] if name.startswith('a/') else name
+        elif line.startswith('+++ '):
+            name = line[4:].strip()
+            current = old_path if name == '/dev/null' else name[2:] if name.startswith('b/') else name
             if current is not None:
-                files.setdefault(current, {'added': set(), 'removed': set(), 'added_text': []})
-            continue
-        if line.startswith('--- ') or line.startswith('diff --git'):
-            continue
-        hunk = HUNK.match(line)
-        if hunk:
-            old, new = int(hunk.group(1)), int(hunk.group(3))
-            continue
-        if current is None:
-            continue
-        entry = files[current]
-        if line.startswith('+'):
-            entry['added'].add(new)
-            entry['added_text'].append(line[1:])
-            new += 1
-        elif line.startswith('-'):
-            entry['removed'].add(old)
-            old += 1
-        elif not line.startswith('\\'):
-            old += 1
-            new += 1
+                files.setdefault(current, {'added': set(), 'removed': set()})
+        else:
+            hunk = HUNK.match(line)
+            if hunk and current is not None:
+                old, new = int(hunk.group(1)), int(hunk.group(3))
+                old_left = int(hunk.group(2)) if hunk.group(2) is not None else 1
+                new_left = int(hunk.group(4)) if hunk.group(4) is not None else 1
     return files
 
 
@@ -152,9 +178,19 @@ def is_test(path):
 
 
 def grep(checkout, rev, name, limit=MAX_HITS):
+    """Where name is used at rev. git grep exits 1 for no match; any other failure is recorded as
+    a failed search, never as zero matches, so the reviewer cannot read it as an absence."""
     done = run(['git', '-C', str(checkout), 'grep', '-n', '-w', '-I', '-F', name, rev, '--', '*.py'], check=False)
+    if done.returncode not in (0, 1):
+        return {'count': None, 'shown': [], 'error': (done.stderr.strip() or f'exit {done.returncode}')[:300]}
     hits = [line.split(':', 1)[1] for line in done.stdout.splitlines() if ':' in line]
     return {'count': len(hits), 'shown': hits[:limit]}
+
+
+def fetch(checkout, slug, refspecs):
+    """Fetch from the repository the PR metadata came from, not from whatever the checkout's origin
+    names, which may be a fork or a mirror."""
+    run(['git', '-C', str(checkout), 'fetch', '-q', f'https://github.com/{slug}.git', *refspecs])
 
 
 def entry_points(checkout, rev):
@@ -181,17 +217,17 @@ def build(config, repo, number, base=None):
     pr = gh_json(['pr', 'view', str(number), '--repo', slug, '--json',
                   'number,title,body,author,baseRefName,headRefOid,baseRefOid,files,closingIssuesReferences,url'])
     issues = []
-    refs = [ref['number'] for ref in pr.get('closingIssuesReferences') or []]
-    for issue_number in linked_issues(pr.get('body'), refs):
-        issue = gh_json(['issue', 'view', str(issue_number), '--repo', slug, '--json', 'number,title,body,url'])
+    for issue_slug, issue_number in linked_issues(slug, pr.get('body'), pr.get('closingIssuesReferences') or []):
+        issue = gh_json(['issue', 'view', str(issue_number), '--repo', issue_slug, '--json', 'number,title,body,url'])
+        issue['repo'] = issue_slug
         issues.append(issue)
 
-    run(['git', '-C', str(checkout), 'fetch', '-q', 'origin', pr['baseRefName'],
-         f'+pull/{number}/head:refs/approach-review/pr-{number}'])
+    fetch(checkout, slug, [f'+refs/heads/{pr["baseRefName"]}:refs/approach-review/base-{number}',
+                           f'+pull/{number}/head:refs/approach-review/pr-{number}'])
     head = run(['git', '-C', str(checkout), 'rev-parse', f'refs/approach-review/pr-{number}']).stdout.strip()
     if head != pr['headRefOid']:
         raise SystemExit(f'fetched head {head[:12]} is not the PR head {pr["headRefOid"][:12]}; rerun')
-    base = run(['git', '-C', str(checkout), 'rev-parse', base or pr['baseRefOid']]).stdout.strip()
+    base = run(['git', '-C', str(checkout), 'rev-parse', '--verify', f'{base or pr["baseRefOid"]}^{{commit}}']).stdout.strip()
     merge_base = run(['git', '-C', str(checkout), 'merge-base', base, head]).stdout.strip()
     patch = run(['git', '-C', str(checkout), 'diff', merge_base, head]).stdout
 
@@ -221,8 +257,8 @@ def build(config, repo, number, base=None):
         other = repos / core
         if core == repo or not (other / '.git').exists():
             continue
-        run(['git', '-C', str(other), 'fetch', '-q', 'origin', 'main'])
-        rev = run(['git', '-C', str(other), 'rev-parse', 'origin/main']).stdout.strip()
+        fetch(other, f'{owner_of(config, core)}/{core}', ['+refs/heads/main:refs/approach-review/main'])
+        rev = run(['git', '-C', str(other), 'rev-parse', 'refs/approach-review/main']).stdout.strip()
         siblings[core] = {'rev': rev, 'entry_points': entry_points(other, rev),
                           'names': {name: grep(other, rev, name, limit=8) for name in names}}
 
@@ -241,13 +277,15 @@ def markdown(packet):
            f"- PR: {pr['url']} by {pr['author']}",
            f"- Checkout: `{packet['checkout']}`",
            f"- Base (judge against this): `{packet['base']}`; merge base `{packet['merge_base']}`",
-           f"- Head: `{packet['head']}`, fetched to `{packet['head_ref']}`",
+           f"- Head (read it by this full commit ID, not by the ref): `{packet['head']}`",
+           f"- Fetched to `{packet['head_ref']}`, which a later preparation of the same PR moves",
            f"- Diff: `pr.diff` beside this file", '',
            '## The problem as reported', '']
     if not packet['issues']:
         out += ['No linked issue. The PR body is the only statement of the problem.', '']
     for issue in packet['issues']:
-        out += [f"### Issue {issue['number']}: {issue['title']}", '', issue.get('body') or '(empty)', '']
+        out += [f"### Issue {issue.get('repo', packet['slug'])}#{issue['number']}: {issue['title']}", '',
+                issue.get('body') or '(empty)', '']
     out += ['## The PR as its author describes it', '', f"**{pr['title']}**", '', pr['body'] or '(empty)', '',
             '## Files changed', ''] + [f'- `{path}`' for path in pr['files']]
     out += ['', '## Functions the diff changes', '']
@@ -259,6 +297,9 @@ def markdown(packet):
             '`git grep -w -F`, Python files only, tests included.', '']
     for name in packet['names']:
         found = packet['uses_at_base'][name]
+        if found['count'] is None:
+            out += [f"### `{name}`: SEARCH FAILED, not a count: {found['error']}", '']
+            continue
         out.append(f"### `{name}`: {found['count']} hits")
         out += [f'    {hit}' for hit in found['shown']] + ['']
     out += ['## The same names in the other cores (origin/main)', '']
@@ -266,11 +307,31 @@ def markdown(packet):
         out += [f"### {core} at `{data['rev']}`", '',
                 'Entry points: ' + (', '.join(f'`{p}`' for p in data['entry_points']) or 'none'), '']
         for name, found in data['names'].items():
-            if found['count']:
+            if found['count'] is None:
+                out.append(f"- `{name}`: SEARCH FAILED, not a count: {found['error']}")
+            elif found['count']:
                 out.append(f"- `{name}`: {found['count']} hits")
                 out += [f'      {hit}' for hit in found['shown']]
         out.append('')
     return '\n'.join(out) + '\n'
+
+
+def new_folder(parent, name):
+    """A folder of its own for this packet, readable only by its owner. A packet folder is never
+    reused, so an earlier approach.md cannot sit beside new evidence."""
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(parent, 0o700)
+    for attempt in range(1, 100):
+        folder = parent / (name if attempt == 1 else f'{name}-{attempt}')
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        os.chmod(folder, 0o700)
+        if folder.stat().st_mode & 0o077:
+            raise SystemExit(f'{folder} is readable by others; not writing the packet there')
+        return folder
+    raise SystemExit(f'too many packets named {name} in {parent}')
 
 
 def main(argv=None):
@@ -281,9 +342,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     config = kit_config.load()
     packet, patch = build(config, args.repo, args.pr, args.base)
-    folder = (kit_config.expand(kit_config.need(config, 'work_dir')) / 'approach-review'
-              / f"{args.repo}-PR{args.pr}-{packet['head'][:7]}")
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = new_folder(kit_config.expand(kit_config.need(config, 'work_dir')) / 'approach-review',
+                        f"{args.repo}-PR{args.pr}-{packet['head'][:7]}-vs-{packet['base'][:7]}")
     (folder / 'pr.diff').write_text(patch, encoding='utf-8')
     (folder / 'packet.json').write_text(json.dumps(packet, indent=1), encoding='utf-8')
     (folder / 'packet.md').write_text(markdown(packet), encoding='utf-8')

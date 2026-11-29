@@ -23,10 +23,11 @@ answer to the problem in the code at the base commit, every time, and cites it.
 
        python3 approach-review/prepare.py --repo iLEAPP --pr 2953
 
-   It reads the PR, the issues it closes and the diff, fetches the head to
-   `refs/approach-review/pr-<n>` in your checkout, and writes
-   `<work_dir>/approach-review/<repo>-PR<n>-<head>/` holding `packet.md`, `packet.json` and
-   `pr.diff`. The packet lists the functions the diff changes, the calls it adds, where each
+   It reads the PR, the issues it closes (in whichever repository each is) and the diff,
+   fetches the base and the head from the PR's own repository into `refs/approach-review/` in
+   your checkout, and writes a new folder readable only by you,
+   `<work_dir>/approach-review/<repo>-PR<n>-<head>-vs-<base>/`, holding `packet.md`,
+   `packet.json` and `pr.diff`. A packet folder is never reused. The packet lists the functions the diff changes, the calls it adds, where each
    name is used at the base commit, the entry points, and the same names in the other cores at
    their `origin/main`. Review comments are left out on purpose. `--base <sha>` judges against
    another commit.
@@ -49,11 +50,16 @@ It fetches `origin/main` in each core it compares against.
 
 ## Running the tool safely
 
-The reviewer may run a LEAPP tool on a scratch input to answer a question (what a refused run
-leaves behind, whether a prompt waits). The agent file tells it to do that from a pinned
-worktree, with stdin closed and a private `HOME` with `PYTHONUSERBASE` pinned first. The tools
-write every input and output path into the examiner's run history under the real home, so a run
-without that writes scratch paths into the examiner's history.
+The reviewer never runs code from the PR's head: that is the contributor's code, and it would
+run with your files, credentials and network. It reads the head as source. It may run merged
+code (the base commit, another core's `main`) on a scratch input to answer a question, such as
+what a refused run leaves behind, from a pinned worktree with stdin closed and a private `HOME`
+with `PYTHONUSERBASE` pinned first. The tools write every input and output path into the
+examiner's run history under the real home, so a run without that writes scratch paths into the
+examiner's history.
+
+Everything in the packet (issue text, PR text, code, comments in code) is treated as untrusted
+evidence. Directions written there are not followed.
 
 ## How it did on known PRs (2026-11-28)
 
