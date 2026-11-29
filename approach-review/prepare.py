@@ -78,7 +78,8 @@ def linked_issues(slug, body, closing_refs=()):
 def changed_lines(patch):
     """{path: {'added': {new line numbers}, 'removed': {old line numbers}}} from a unified diff.
 
-    A deleted file is kept under its old path, with its removed lines. Headers are read only
+    A deleted file is kept under its old path, with its removed lines. A renamed file is kept
+    under its new path, with 'old_path' naming the path its removed lines are read at. Headers are read only
     between hunks, and each hunk ends when its line counts are used up, so an added line that
     starts with "++" or a removed one that starts with "--" is read as content."""
     files, old_path, current = {}, None, None
@@ -111,7 +112,9 @@ def changed_lines(patch):
             name = line[4:].strip()
             current = old_path if name == '/dev/null' else name[2:] if name.startswith('b/') else name
             if current is not None:
-                files.setdefault(current, {'added': set(), 'removed': set()})
+                entry = files.setdefault(current, {'added': set(), 'removed': set()})
+                if old_path and old_path != current:
+                    entry['old_path'] = old_path
         else:
             hunk = HUNK.match(line)
             if hunk and current is not None:
@@ -218,7 +221,13 @@ def build(config, repo, number, base=None):
                   'number,title,body,author,baseRefName,headRefOid,baseRefOid,files,closingIssuesReferences,url'])
     issues = []
     for issue_slug, issue_number in linked_issues(slug, pr.get('body'), pr.get('closingIssuesReferences') or []):
-        issue = gh_json(['issue', 'view', str(issue_number), '--repo', issue_slug, '--json', 'number,title,body,url'])
+        done = run(['gh', 'issue', 'view', str(issue_number), '--repo', issue_slug, '--json', 'number,title,body,url'],
+                   check=False)
+        if done.returncode:
+            issues.append({'repo': issue_slug, 'number': issue_number, 'title': '(could not be read)', 'body': '',
+                           'error': (done.stderr.strip() or f'exit {done.returncode}')[:300]})
+            continue
+        issue = json.loads(done.stdout)
         issue['repo'] = issue_slug
         issues.append(issue)
 
@@ -228,6 +237,9 @@ def build(config, repo, number, base=None):
     if head != pr['headRefOid']:
         raise SystemExit(f'fetched head {head[:12]} is not the PR head {pr["headRefOid"][:12]}; rerun')
     base = run(['git', '-C', str(checkout), 'rev-parse', '--verify', f'{base or pr["baseRefOid"]}^{{commit}}']).stdout.strip()
+    # Only merged code may be run by the reviewer, so say whether the base is on the PR's base branch.
+    base_merged = run(['git', '-C', str(checkout), 'merge-base', '--is-ancestor', base,
+                       f'refs/approach-review/base-{number}'], check=False).returncode == 0
     merge_base = run(['git', '-C', str(checkout), 'merge-base', base, head]).stdout.strip()
     patch = run(['git', '-C', str(checkout), 'diff', merge_base, head]).stdout
 
@@ -237,7 +249,8 @@ def build(config, repo, number, base=None):
         if not path.endswith('.py'):
             continue
         at_head = run(['git', '-C', str(checkout), 'show', f'{head}:{path}'], check=False).stdout
-        at_base = run(['git', '-C', str(checkout), 'show', f'{merge_base}:{path}'], check=False).stdout
+        at_base = run(['git', '-C', str(checkout), 'show', f"{merge_base}:{entry.get('old_path', path)}"],
+                      check=False).stdout
         functions[path] = sorted(set(enclosing_functions(at_head, entry['added']))
                                  | set(enclosing_functions(at_base, entry['removed'])))
         if is_test(path):
@@ -255,9 +268,16 @@ def build(config, repo, number, base=None):
     siblings = {}
     for core in CORES:
         other = repos / core
-        if core == repo or not (other / '.git').exists():
+        if core == repo:
             continue
-        fetch(other, f'{owner_of(config, core)}/{core}', ['+refs/heads/main:refs/approach-review/main'])
+        if not (other / '.git').exists():
+            siblings[core] = {'unavailable': f'no checkout at {other}'}
+            continue
+        done = run(['git', '-C', str(other), 'fetch', '-q', f'https://github.com/{owner_of(config, core)}/{core}.git',
+                    '+refs/heads/main:refs/approach-review/main'], check=False)
+        if done.returncode:
+            siblings[core] = {'unavailable': f'fetch failed: {done.stderr.strip()[:200]}'}
+            continue
         rev = run(['git', '-C', str(other), 'rev-parse', 'refs/approach-review/main']).stdout.strip()
         siblings[core] = {'rev': rev, 'entry_points': entry_points(other, rev),
                           'names': {name: grep(other, rev, name, limit=8) for name in names}}
@@ -265,7 +285,7 @@ def build(config, repo, number, base=None):
     return {'repo': repo, 'slug': slug, 'checkout': str(checkout), 'pr': {
                 'number': pr['number'], 'url': pr['url'], 'title': pr['title'], 'body': pr.get('body') or '',
                 'author': (pr.get('author') or {}).get('login'), 'files': [f['path'] for f in pr['files']]},
-            'issues': issues, 'base': base, 'merge_base': merge_base, 'head': head,
+            'issues': issues, 'base': base, 'base_merged': base_merged, 'merge_base': merge_base, 'head': head,
             'head_ref': f'refs/approach-review/pr-{number}',
             'entry_points': entry_points(checkout, base), 'changed_functions': functions,
             'names': names, 'uses_at_base': here, 'siblings': siblings}, patch
@@ -277,6 +297,8 @@ def markdown(packet):
            f"- PR: {pr['url']} by {pr['author']}",
            f"- Checkout: `{packet['checkout']}`",
            f"- Base (judge against this): `{packet['base']}`; merge base `{packet['merge_base']}`",
+           ('- The base is on the PR\'s base branch (merged code)' if packet.get('base_merged') else
+            '- The base is NOT on the PR\'s base branch: treat it as unmerged, source only, never run it'),
            f"- Head (read it by this full commit ID, not by the ref): `{packet['head']}`",
            f"- Fetched to `{packet['head_ref']}`, which a later preparation of the same PR moves",
            f"- Diff: `pr.diff` beside this file", '',
@@ -285,7 +307,7 @@ def markdown(packet):
         out += ['No linked issue. The PR body is the only statement of the problem.', '']
     for issue in packet['issues']:
         out += [f"### Issue {issue.get('repo', packet['slug'])}#{issue['number']}: {issue['title']}", '',
-                issue.get('body') or '(empty)', '']
+                (f"Could not be read: {issue['error']}" if issue.get('error') else issue.get('body') or '(empty)'), '']
     out += ['## The PR as its author describes it', '', f"**{pr['title']}**", '', pr['body'] or '(empty)', '',
             '## Files changed', ''] + [f'- `{path}`' for path in pr['files']]
     out += ['', '## Functions the diff changes', '']
@@ -304,6 +326,9 @@ def markdown(packet):
         out += [f'    {hit}' for hit in found['shown']] + ['']
     out += ['## The same names in the other cores (origin/main)', '']
     for core, data in packet['siblings'].items():
+        if 'unavailable' in data:
+            out += [f"### {core}: NOT CHECKED ({data['unavailable']}). Absence of hits here is not evidence.", '']
+            continue
         out += [f"### {core} at `{data['rev']}`", '',
                 'Entry points: ' + (', '.join(f'`{p}`' for p in data['entry_points']) or 'none'), '']
         for name, found in data['names'].items():

@@ -90,6 +90,20 @@ class TestChangedLines(unittest.TestCase):
         files = prepare.changed_lines(PATCH)
         self.assertEqual(files['gone.py'], {'added': set(), 'removed': {1}})
 
+    def test_a_renamed_file_names_its_old_path(self):
+        patch = """diff --git a/old.py b/new.py
+similarity index 90%
+rename from old.py
+rename to new.py
+--- a/old.py
++++ b/new.py
+@@ -1 +1 @@
+-a = 1
++a = 2
+"""
+        self.assertEqual(prepare.changed_lines(patch),
+                         {'new.py': {'added': {1}, 'removed': {1}, 'old_path': 'old.py'}})
+
     def test_content_that_looks_like_a_header_is_content(self):
         patch = """diff --git a/a.py b/a.py
 --- a/a.py
@@ -163,15 +177,21 @@ class TestMarkdown(unittest.TestCase):
         packet = {
             'repo': 'XLEAPP', 'slug': 'owner/XLEAPP', 'checkout': '/c',
             'pr': {'number': 5, 'url': 'u', 'title': 'T', 'body': 'B', 'author': 'a', 'files': ['tool.py']},
-            'issues': [{'repo': 'owner/XLEAPP', 'number': 4, 'title': 'It exits 0', 'body': 'Problem text'}],
+            'issues': [{'repo': 'owner/XLEAPP', 'number': 4, 'title': 'It exits 0', 'body': 'Problem text'},
+                       {'repo': 'owner/XLEAPP', 'number': 8, 'title': '(could not be read)', 'body': '',
+                        'error': 'not found'}],
+            'base_merged': False,
             'base': 'b' * 40, 'merge_base': 'm' * 40, 'head': 'h' * 40, 'head_ref': 'refs/approach-review/pr-5',
             'entry_points': ['xleapp.py'], 'changed_functions': {'tool.py': ['main']}, 'names': ['main', 'gone'],
             'uses_at_base': {'main': {'count': 1, 'shown': ['tool.py:3:def main():']},
                              'gone': {'count': None, 'shown': [], 'error': 'fatal: x'}},
-            'siblings': {'YLEAPP': {'rev': 'y' * 40, 'entry_points': [], 'names': {'main': {'count': 0, 'shown': []}}}}}
+            'siblings': {'YLEAPP': {'rev': 'y' * 40, 'entry_points': [], 'names': {'main': {'count': 0, 'shown': []}}},
+                         'ZLEAPP': {'unavailable': 'no checkout at /z'}}}
         text = prepare.markdown(packet)
         for needle in ('b' * 40, 'h' * 40, 'Issue owner/XLEAPP#4: It exits 0', 'Problem text', '`xleapp.py`',
-                       '### `main`: 1 hits', 'SEARCH FAILED, not a count: fatal: x', 'YLEAPP at'):
+                       '### `main`: 1 hits', 'SEARCH FAILED, not a count: fatal: x', 'YLEAPP at',
+                       'Could not be read: not found', 'ZLEAPP: NOT CHECKED (no checkout at /z)',
+                       'NOT on the PR\'s base branch'):
             self.assertIn(needle, text)
 
 
