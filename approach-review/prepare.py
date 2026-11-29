@@ -53,8 +53,8 @@ MAX_NAMES = 30
 MAX_HITS = 15
 
 
-def run(args, cwd=None, check=True):
-    done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
+def run(args, cwd=None, check=True, text=True):
+    done = subprocess.run(args, cwd=cwd, capture_output=True, text=text, stdin=subprocess.DEVNULL, check=False)
     if check and done.returncode:
         raise SystemExit(f'{" ".join(map(str, args))} failed ({done.returncode}): {done.stderr.strip()[:400]}')
     return done
@@ -84,7 +84,9 @@ def changed_lines(patch):
     starts with "++" or a removed one that starts with "--" is read as content."""
     files, old_path, current = {}, None, None
     old = new = old_left = new_left = 0
-    for line in patch.splitlines():
+    # split('\n') only: splitlines() also breaks at a form feed or a Unicode line separator
+    # inside a source line, which would use up the hunk's line counts
+    for line in patch.split('\n'):
         if old_left > 0 or new_left > 0:
             if line.startswith('\\'):
                 continue
@@ -211,6 +213,25 @@ def gh_json(args):
     return json.loads(run(['gh', *args]).stdout)
 
 
+def changed_files(checkout, merge_base, head):
+    """The files of the same comparison as the patch, not GitHub's list, which uses the PR's own
+    base. NUL-separated, so a name git would quote comes back as it is."""
+    listed = run(['git', '-C', str(checkout), 'diff', '--name-only', '-z', merge_base, head], text=False).stdout
+    return [name for name in listed.decode('utf-8', 'replace').split('\0') if name]
+
+
+def source_at(checkout, rev, path, lines, unread):
+    """The file at rev, read only when the diff changed lines on that side. A failed read is
+    recorded in unread, so it is not taken for an empty file."""
+    if not lines:
+        return ''
+    done = run(['git', '-C', str(checkout), 'show', f'{rev}:{path}'], check=False)
+    if done.returncode:
+        unread.append({'path': path, 'rev': rev, 'error': (done.stderr.strip() or f'exit {done.returncode}')[:200]})
+        return ''
+    return done.stdout
+
+
 def build(config, repo, number, base=None):
     repos = kit_config.expand(kit_config.need(config, 'repos_dir'))
     checkout = repos / repo
@@ -241,16 +262,17 @@ def build(config, repo, number, base=None):
     base_merged = run(['git', '-C', str(checkout), 'merge-base', '--is-ancestor', base,
                        f'refs/approach-review/base-{number}'], check=False).returncode == 0
     merge_base = run(['git', '-C', str(checkout), 'merge-base', base, head]).stdout.strip()
-    patch = run(['git', '-C', str(checkout), 'diff', merge_base, head]).stdout
+    # Bytes, decoded here: text mode would also turn a lone carriage return into a line break
+    patch = run(['git', '-C', str(checkout), 'diff', merge_base, head], text=False).stdout.decode('utf-8', 'replace')
+    files = changed_files(checkout, merge_base, head)
 
     changes = changed_lines(patch)
-    functions, names = {}, []
+    functions, names, unread = {}, [], []
     for path, entry in changes.items():
         if not path.endswith('.py'):
             continue
-        at_head = run(['git', '-C', str(checkout), 'show', f'{head}:{path}'], check=False).stdout
-        at_base = run(['git', '-C', str(checkout), 'show', f"{merge_base}:{entry.get('old_path', path)}"],
-                      check=False).stdout
+        at_head = source_at(checkout, head, path, entry['added'], unread)
+        at_base = source_at(checkout, merge_base, entry.get('old_path', path), entry['removed'], unread)
         functions[path] = sorted(set(enclosing_functions(at_head, entry['added']))
                                  | set(enclosing_functions(at_base, entry['removed'])))
         if is_test(path):
@@ -284,10 +306,10 @@ def build(config, repo, number, base=None):
 
     return {'repo': repo, 'slug': slug, 'checkout': str(checkout), 'pr': {
                 'number': pr['number'], 'url': pr['url'], 'title': pr['title'], 'body': pr.get('body') or '',
-                'author': (pr.get('author') or {}).get('login'), 'files': [f['path'] for f in pr['files']]},
+                'author': (pr.get('author') or {}).get('login'), 'files': files},
             'issues': issues, 'base': base, 'base_merged': base_merged, 'merge_base': merge_base, 'head': head,
             'head_ref': f'refs/approach-review/pr-{number}',
-            'entry_points': entry_points(checkout, base), 'changed_functions': functions,
+            'entry_points': entry_points(checkout, base), 'changed_functions': functions, 'unread': unread,
             'names': names, 'uses_at_base': here, 'siblings': siblings}, patch
 
 
@@ -313,6 +335,9 @@ def markdown(packet):
     out += ['', '## Functions the diff changes', '']
     for path, names in packet['changed_functions'].items():
         out.append(f"- `{path}`: {', '.join(f'`{n}`' for n in names) or '(module level)'}")
+    for missing in packet.get('unread', []):
+        out.append(f"- `{missing['path']}` at `{missing['rev']}`: NOT READ ({missing['error']}). "
+                   'The functions and names listed for it are incomplete.')
     out += ['', f"## Entry points at the base ({packet['repo']})", ''] + [f'- `{p}`' for p in packet['entry_points']]
     out += ['', '## Where each name is used at the base', '',
             'Changed functions first, then the calls on added lines (test files left out). '
