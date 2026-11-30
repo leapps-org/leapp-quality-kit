@@ -224,9 +224,9 @@ def caught_error_re(tree):
                 and isinstance(node.value, ast.Call) and node.value.args):
             try:
                 pattern = ast.literal_eval(node.value.args[0])
-            except ValueError:
-                return None
-            return re.compile(pattern, re.I)
+                return re.compile(pattern, re.I) if isinstance(pattern, str) else None
+            except (ValueError, TypeError, re.error):
+                return None  # not a pattern the kit can rebuild, so the key-wide guard stays
     return None
 
 
@@ -391,7 +391,8 @@ def write_report(out, core, commit, results, missing, dupes, structure_errors):
         lines.append("")
     db = [e for r in results for e in r.get("db_errors", [])]
     if db:
-        lines += ["## Artifacts that caught a database error (their counts not checked; the rest of each key was)", ""]
+        lines += ["## Artifacts that caught a database error (their counts not checked)", "",
+                  "The rest of each key is checked unless the key is listed under Could not check.", ""]
         for e in sorted(db, key=lambda x: (x["module"] or "", x["artifact"], x["key"])):
             moved = "".join(f"; declares {d['declared']}, main gives {d['actual']}" for d in e["drifts"])
             lines.append(f"- {e['module']} {e['artifact']} on {e['key']}: {e['line'][:200]}{moved}")

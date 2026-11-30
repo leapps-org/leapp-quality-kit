@@ -240,6 +240,13 @@ class DatabaseErrorBlame(unittest.TestCase):
         self.assertTrue(rx.search('- No such table: X'))
         self.assertFalse(rx.search('file is not a database'))
 
+    def test_a_pattern_the_kit_cannot_rebuild_keeps_the_guard(self):
+        with tempfile.TemporaryDirectory() as d:
+            v = pathlib.Path(d) / 'admin' / 'scripts'
+            v.mkdir(parents=True)
+            (v / 'validate_sample_data.py').write_text('import re\nCAUGHT_ERROR_RE = re.compile(b"x")\n')
+            self.assertIsNone(recheck.caught_error_re(d))
+
 
 class NotRegisteredNoise(unittest.TestCase):
     def test_the_line_names_the_key(self):
