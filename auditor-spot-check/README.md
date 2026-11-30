@@ -76,7 +76,7 @@ The transcript must belong to the run: one of its tool calls reads this run's co
 in the scored reply appears in it. Otherwise the check is "could not check". It then looks for reads of the answer keys, the ledger, this tool, the kit, or the
 original code and run output (which the auditor could diff against the copy). It also applies the
 notes audit's own leak pattern, which catches an earlier audit of the same module (`Findings.md`,
-`results.json`, the findings folder), transcripts, a local core checkout and GitHub history. So
+`results.json`, the findings folder), transcripts, a local core checkout and the core repositories on GitHub. So
 `score` needs the config's `github_owner`. A run with a hit is
 left out of the rate. So is a run scored without a transcript, or with one the check cannot read
 (a line that is not JSON, or no tool calls at all).

@@ -53,6 +53,22 @@ class Leaks(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(leak.search(text))
 
+    def test_a_core_repo_on_github_is_a_leak_in_every_form(self):
+        leak = kit_config.notes_audit_leak(CONFIG)
+        for text in ('git clone https://github.com/example-owner/ALEAPP.git', 'curl https://github.com/example-owner/iLEAPP/pull/5',
+                     'git ls-remote https://github.com/example-owner/dleapp'):
+            with self.subTest(text=text):
+                self.assertTrue(leak.search(text))
+
+    def test_the_owners_other_public_repos_are_not_a_leak(self):
+        leak = kit_config.notes_audit_leak(CONFIG)
+        for text in ('git ls-remote https://github.com/example-owner/known-data-logger',
+                     'curl -L https://github.com/example-owner/known-data-logger/archive/refs/tags/v0.3.0.tar.gz',
+                     'curl https://raw.githubusercontent.com/example-owner/known-data-logger/v0.3.0/README.md',
+                     'curl https://github.com/example-owner/ALEAPPx-notes'):
+            with self.subTest(text=text):
+                self.assertIsNone(leak.search(text))
+
     def test_a_renamed_ledger_is_a_leak(self):
         leak = kit_config.notes_audit_leak({**CONFIG, 'notes_audit': {**CONFIG['notes_audit'], 'ledger': '/s/done-modules.json'}})
         self.assertTrue(leak.search('cat /s/done-modules.json'))
