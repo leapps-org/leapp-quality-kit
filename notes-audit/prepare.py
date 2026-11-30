@@ -42,7 +42,9 @@ def usable_keys(registry):
     samples = json.loads(Path(registry).read_text())['samples']
     usable = set()
     for key, value in samples.items():
-        private = key.startswith('private') or any('priv' in field.lower() and value.get(field) for field in value)
+        # privacy_basis is the written reason for the decision, set on public keys too, so it says nothing either way.
+        private = key.startswith('private') or any('priv' in field.lower() and field != 'privacy_basis' and value.get(field)
+                                                   for field in value)
         if not private and str(value.get('match', {}).get('zip', '')).endswith(ARCHIVES):
             usable.add(key)
     return usable

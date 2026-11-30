@@ -60,5 +60,7 @@ in round 2, and rejected 1 of 30 and 0 of 27 controls.
 Read-only on the round folder, staged SQLite copied to a temp folder before opening, nothing
 outside the round folder, no transcripts or memory, no local checkout and no GitHub history, no
 evidence content in findings. The leak check looks for reads of the findings folder, this kit's
-files, transcripts, a local core checkout and GitHub. Keep the round folder outside the findings
+files, transcripts, a local core checkout, the core repositories on GitHub, and `gh pr`, `gh issue`
+and `gh api` calls. The account's other public repositories, such as an app's own source, are not
+flagged. Keep the round folder outside the findings
 folder, or every blind checker shows a false leak.
