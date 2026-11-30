@@ -206,6 +206,59 @@ def tool_log_findings(tree, key, blocks):
     return crashes, hollow, environment
 
 
+GUARD_RE = re.compile(r"an artifact caught a database error, so any short table below may be the error "
+                      r"and not the evidence: (?P<line>.*)$")
+FURTHER_RE = re.compile(r"(?P<n>\d+) further caught database error\(s\)")
+
+
+@functools.lru_cache(maxsize=None)
+def caught_error_re(tree):
+    """The validator's own CAUGHT_ERROR_RE, read from the tree without importing it, so the kit
+    keeps no copy of the pattern. None when the tree's validator has no such literal."""
+    try:
+        parsed = ast.parse((Path(tree) / "admin/scripts/validate_sample_data.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return None
+    for node in parsed.body:
+        if (isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "CAUGHT_ERROR_RE" for t in node.targets)
+                and isinstance(node.value, ast.Call) and node.value.args):
+            try:
+                pattern = ast.literal_eval(node.value.args[0])
+                return re.compile(pattern, re.I) if isinstance(pattern, str) else None
+            except (ValueError, TypeError, re.error):
+                return None  # not a pattern the kit can rebuild, so the key-wide guard stays
+    return None
+
+
+def blame_database_errors(run_lines, log_text, caught):
+    """The validator distrusts a whole key when any artifact caught a database error. Pin each
+    caught line on the artifact whose tool-log block printed it. Returns (artifact -> first caught
+    line, the run_lines left) when every reported line is pinned, else (None, run_lines)."""
+    guard = [l for l in run_lines if GUARD_RE.search(l) or FURTHER_RE.search(l)]
+    if not guard or caught is None:
+        return None, run_lines
+    blamed, distinct, current = {}, set(), None
+    for line in log_text.splitlines():
+        started = STARTED_RE.match(line)
+        if started:
+            current = started.group("art")
+            continue
+        ended = ENDED_RE.match(line)
+        if ended and ended.group("art") == current:
+            current = None
+            continue
+        if caught.search(line):
+            if current is None:
+                return None, run_lines  # a caught line outside any artifact block
+            distinct.add(line.strip())
+            blamed.setdefault(current, line.strip())
+    reported = [m.group("line").strip() for l in guard if (m := GUARD_RE.search(l))]
+    further = sum(int(m.group("n")) for l in guard if (m := FURTHER_RE.search(l)))
+    if any(r not in distinct for r in reported) or len(distinct) != len(reported) + further:
+        return None, run_lines
+    return blamed, [l for l in run_lines if l not in guard]
+
+
 def check_key(tree, key, registry, workdir, userbase):
     """Run the core's own validator on one key. Returns a result dict."""
     keydir = workdir / "keys" / key
@@ -233,10 +286,20 @@ def check_key(tree, key, registry, workdir, userbase):
     # The tool's own run log, which the validator leaves in TMPDIR: an artifact that raised, and a
     # declared 0 from an artifact that found no input file, are visible only there.
     logs = sorted((keydir / "tmp").glob(f"*-validate-{key}.log"))
-    crashes, hollow, environment = [], [], []
+    crashes, hollow, environment, db_errors = [], [], [], []
     if logs:
-        blocks = parse_tool_log(logs[-1].read_text(encoding="utf-8", errors="replace"))
+        log_text = logs[-1].read_text(encoding="utf-8", errors="replace")
+        blocks = parse_tool_log(log_text)
+        blamed, run_lines = blame_database_errors(run_lines, log_text, caught_error_re(tree))
+        if blamed:
+            # Only the artifacts that caught the error lose their check; the rest of the key stands.
+            for art, line in sorted(blamed.items()):
+                db_errors.append({"artifact": art, "module": (blocks.get(art) or {}).get("module"),
+                                  "key": key, "line": line[:300],
+                                  "drifts": [d for d in drifts if d["artifact"] == art]})
+            drifts = [d for d in drifts if d["artifact"] not in blamed]
         crashes, hollow, environment = tool_log_findings(tree, key, blocks)
+        crashes = [c for c in crashes if not any(e["artifact"] == c["artifact"] for e in db_errors)]
         run_lines += [f"--run '{key}': {e['artifact']} raised {e['error'] or 'an error'} "
                       "(a dependency this Mac lacks, so its count says nothing)" for e in environment]
         for d in drifts + needs_input:
@@ -252,6 +315,7 @@ def check_key(tree, key, registry, workdir, userbase):
     return {"key": key, "registry": str(registry), "status": status, "seconds": seconds,
             "exit": done.returncode, "compared": int(compared.group(1)) if compared else None,
             "drifts": drifts, "needs_input": needs_input, "crashes": crashes, "hollow": hollow,
+            "db_errors": db_errors,
             "tool_log": str(logs[-1]) if logs else None,
             "run_errors": run_lines[:25], "other_errors": other_errors,
             "log": str(keydir / "validate.log")}
@@ -324,6 +388,14 @@ def write_report(out, core, commit, results, missing, dupes, structure_errors):
             lines.append(drift_line(d, f"{d['module']} "))
         for c in sorted(unconfirmed_crashes, key=lambda x: (x["module"], x["artifact"], x["key"])):
             lines.append(crash_line(c, f"{c['module']} "))
+        lines.append("")
+    db = [e for r in results for e in r.get("db_errors", [])]
+    if db:
+        lines += ["## Artifacts that caught a database error (their counts not checked)", "",
+                  "The rest of each key is checked unless the key is listed under Could not check.", ""]
+        for e in sorted(db, key=lambda x: (x["module"] or "", x["artifact"], x["key"])):
+            moved = "".join(f"; declares {d['declared']}, main gives {d['actual']}" for d in e["drifts"])
+            lines.append(f"- {e['module']} {e['artifact']} on {e['key']}: {e['line'][:200]}{moved}")
         lines.append("")
     if by_status["could not check"]:
         lines += ["## Could not check", ""]

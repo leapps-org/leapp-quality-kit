@@ -71,6 +71,11 @@ prints):
 - A declared 0 from an artifact that logged "No file found" still matches, but is counted per module
   in the report, because it checks nothing. A drift to 0 says so when the artifact logged it.
 - A key with no tool log is listed, so the two checks above are never read as passed for it.
+- The validator distrusts a whole key when any artifact caught a database error ("no such column" and
+  the like). The re-check pins each caught line on the artifact whose block printed it, using the
+  validator's own `CAUGHT_ERROR_RE` read from the tree, and then distrusts only those artifacts: they
+  are listed in the report and the rest of the key is checked. If a reported line is not found in
+  exactly one block, the key stays "could not check".
 
 A key one registry holds is not reported as "not in the registry" by the run of a key from another.
 
@@ -81,4 +86,4 @@ interpreter from the config, and logs to `<work_dir>/number-recheck/weekly.log`.
 roots catalog is logged as "could not check" and exits 2. It uses `caffeinate`, so it is written for
 macOS; start it from a launch agent or cron entry.
 
-So far it has been run on ALEAPP only.
+Since 2026-11-29 it runs weekly on ALEAPP, iLEAPP, RLEAPP and DLEAPP.
