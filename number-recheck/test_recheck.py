@@ -1,6 +1,7 @@
 """Issue filing takes its owner from the caller and files nothing in a dry run. Nothing here calls GitHub."""
 import importlib.util
 import json
+import re
 import pathlib
 import tempfile
 import unittest
@@ -196,6 +197,48 @@ class Report(unittest.TestCase):
             text = (pathlib.Path(d) / 'report.md').read_text()
         self.assertIn('broken on k1: declares 0, the artifact raised AttributeError: x', text)
         self.assertIn('## Tool run log missing', text)
+
+
+DB_LOG = """[1/2] fine [mod_a] artifact started at 01:00:00 UTC
+fine [mod_a] artifact completed in 0.1s
+
+[2/2] schema [mod_b] artifact started at 01:00:01 UTC
+- no such column: latitude
+schema [mod_b] artifact completed in 0.1s
+"""
+GUARD = ("ERROR    --run 'k1': an artifact caught a database error, so any short table below may be the "
+         "error and not the evidence: - no such column: latitude")
+CAUGHT = re.compile(r"no such column|no such table", re.I)
+
+
+class DatabaseErrorBlame(unittest.TestCase):
+    def test_a_caught_line_inside_one_block_blames_only_that_artifact(self):
+        blamed, left = recheck.blame_database_errors([GUARD], DB_LOG, CAUGHT)
+        self.assertEqual(blamed, {'schema': '- no such column: latitude'})
+        self.assertEqual(left, [])
+
+    def test_a_caught_line_outside_any_block_keeps_the_key_unchecked(self):
+        log = "- no such column: latitude\n" + DB_LOG
+        self.assertEqual(recheck.blame_database_errors([GUARD], log, CAUGHT), (None, [GUARD]))
+
+    def test_a_reported_line_missing_from_the_log_keeps_the_key_unchecked(self):
+        log = DB_LOG.replace('latitude', 'longitude')
+        self.assertEqual(recheck.blame_database_errors([GUARD], log, CAUGHT)[0], None)
+
+    def test_other_run_errors_stay(self):
+        other = "ERROR    --run 'k1': ileapp.py exited 0 but never printed 'Report generation Completed.'"
+        _, left = recheck.blame_database_errors([GUARD, other], DB_LOG, CAUGHT)
+        self.assertEqual(left, [other])
+
+    def test_the_pattern_is_read_from_the_trees_validator(self):
+        with tempfile.TemporaryDirectory() as d:
+            v = pathlib.Path(d) / 'admin' / 'scripts'
+            v.mkdir(parents=True)
+            (v / 'validate_sample_data.py').write_text(
+                'import re\nCAUGHT_ERROR_RE = re.compile(\n    r"no such column|"\n    r"no such table", re.I)\n')
+            rx = recheck.caught_error_re(d)
+        self.assertTrue(rx.search('- No such table: X'))
+        self.assertFalse(rx.search('file is not a database'))
 
 
 class NotRegisteredNoise(unittest.TestCase):
