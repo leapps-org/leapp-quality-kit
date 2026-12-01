@@ -71,6 +71,13 @@ class Plan(Fixture):
         rows = plan_run.plan(self.round, True, [(self.tmp / 'elsewhere', self.mirror)])
         self.assertEqual({r[2] for r in rows}, {'main'})
 
+    def test_an_unresolved_key_is_kept_for_the_runner_to_report(self):
+        with open(self.round / 'keys.txt', 'a', encoding='utf-8') as f:
+            f.write('not_in_registry\n')
+        rows = plan_run.plan(self.round, True, self.pairs)
+        self.assertIn(('not_in_registry', '-', 'unresolved'), rows)
+        self.assertEqual(len(rows), len(SIZES) + 1)
+
     def test_a_malformed_mirror_setting_is_refused(self):
         with self.assertRaises(plan_run.kit_config.ConfigError):
             plan_run.mirrors({'corpus_mirrors': [{'source': '/a'}]})
@@ -117,6 +124,19 @@ class Runner(Fixture):
         done = self.run_corpus()
         self.assertNotIn('FAIL', done.stdout, done.stdout + done.stderr)
         self.assertTrue(all(v.startswith(str(self.corpus)) for v in self.inputs().values()))
+
+    def test_an_unresolved_key_fails_alone(self):
+        with open(self.round / 'keys.txt', 'a', encoding='utf-8') as f:
+            f.write('not_in_registry\n')
+        done = self.run_corpus('2')
+        self.assertIn('FAIL registry not_in_registry', done.stdout)
+        self.assertEqual(done.stdout.count('FAIL'), 1, done.stdout)
+        self.assertEqual(len(self.inputs()), len(SIZES))
+
+    def test_zero_jobs_is_refused(self):
+        done = self.run_corpus('0')
+        self.assertIn('FAIL jobs must be 1 or more', done.stdout)
+        self.assertFalse((self.round / 'run_output').exists())
 
     def test_an_unknown_argument_is_refused(self):
         done = self.run_corpus('--splt')

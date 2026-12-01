@@ -13,7 +13,8 @@ mirror holds the same relative path with the same size and modified time as the 
 otherwise it reads from the corpus. Reading the same disk from many runs at once makes its head jump
 between them, and a second disk takes half of those reads.
 
-Exits 1 with a FAIL line when the round, the registry or a key cannot be resolved.
+A key the registry does not resolve gets drive "unresolved" and the path "-", so the runner reports
+it and still runs the others. Exits 1 with a FAIL line when the round or the registry cannot be read.
 """
 import json
 import os
@@ -79,7 +80,8 @@ def plan(round_dir, split, pairs):
         try:
             image = registry.parent / samples[key]['match']['zip']
         except (KeyError, TypeError):
-            fail(f'registry {key}')
+            rows.append((-2, key, None))  # run_corpus.sh reports this key and runs the rest
+            continue
         try:
             size = image.stat().st_size
         except OSError:
@@ -88,6 +90,9 @@ def plan(round_dir, split, pairs):
     rows.sort(key=lambda r: (not str(r[2]).endswith(TAR_TYPES), -r[0], r[1]))
     out = []
     for n, (_, key, image) in enumerate(rows):
+        if image is None:
+            out.append((key, '-', 'unresolved'))
+            continue
         copy = mirror_copy(image, pairs) if split and n % 2 == 1 else None
         out.append((key, copy or image, 'mirror' if copy else 'main'))
     return out

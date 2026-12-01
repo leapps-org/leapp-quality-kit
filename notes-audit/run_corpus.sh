@@ -8,7 +8,11 @@
 R="$1"; shift
 JOBS=8; SPLIT=""
 for A in "$@"; do
-  case "$A" in --split) SPLIT="--split" ;; *[!0-9]*|"") echo "FAIL unknown argument: $A"; exit 1 ;; *) JOBS="$A" ;; esac
+  case "$A" in
+    --split) SPLIT="--split" ;;
+    *[!0-9]*|"") echo "FAIL unknown argument: $A"; exit 1 ;;
+    *) [ "$A" -gt 0 ] || { echo "FAIL jobs must be 1 or more: $A"; exit 1; }; JOBS="$A" ;;
+  esac
 done
 # The interpreter that has the core's requirements installed. Override with LEAPP_PYTHON.
 PY="${LEAPP_PYTHON:-python3}"
@@ -24,6 +28,7 @@ mkdir -p "$R/run_output" "$R/logs" "$R/home" || exit 1
 export PYTHONUSERBASE="$USERBASE" HOME="$R/home" PYTHONDONTWRITEBYTECODE=1 R PY REG CORE PROFILE
 one() {
   IFS=$'\t' read -r KEY IMAGE DRIVE <<< "$1"
+  [ "$DRIVE" != unresolved ] || { echo "FAIL registry $KEY"; return 1; }
   [ -f "$IMAGE" ] || { echo "FAIL missing image $KEY"; return 1; }
   case "$IMAGE" in *.zip) TYPE=zip ;; *.tar) TYPE=tar ;; *.tar.gz|*.tgz) TYPE=gz ;; *) echo "FAIL type $KEY"; return 1 ;; esac
   OUT="$R/run_output/$KEY"
