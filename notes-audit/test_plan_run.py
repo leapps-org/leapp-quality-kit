@@ -78,6 +78,13 @@ class Plan(Fixture):
         self.assertIn(('not_in_registry', '-', 'unresolved'), rows)
         self.assertEqual(len(rows), len(SIZES) + 1)
 
+    def test_a_later_mirror_is_tried_when_the_first_has_no_copy(self):
+        empty = self.tmp / 'empty mirror'
+        empty.mkdir()
+        rows = plan_run.plan(self.round, True, [(self.corpus, empty), (self.corpus, self.mirror)])
+        self.assertEqual(rows[1][2], 'mirror')
+        self.assertTrue(str(rows[1][1]).startswith(str(self.mirror)))
+
     def test_a_malformed_mirror_setting_is_refused(self):
         with self.assertRaises(plan_run.kit_config.ConfigError):
             plan_run.mirrors({'corpus_mirrors': [{'source': '/a'}]})

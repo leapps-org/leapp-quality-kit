@@ -9,8 +9,9 @@ and that run alone at the end when started last.
 
 With --split, every second key in that order reads from a mirror of the corpus (the "corpus_mirrors"
 setting: a list of {"source": ..., "mirror": ...} folders). A key reads from the mirror only when the
-mirror holds the same relative path with the same size and modified time as the corpus file;
-otherwise it reads from the corpus. Reading the same disk from many runs at once makes its head jump
+mirror holds the same relative path with the same size, and a modified time within one second, as
+the corpus file; otherwise it reads from the corpus. The second of slack is because some backup copies
+store their modified time in whole seconds only. Reading the same disk from many runs at once makes its head jump
 between them, and a second disk takes half of those reads.
 
 A key the registry does not resolve gets drive "unresolved" and the path "-", so the runner reports
@@ -47,7 +48,7 @@ def mirrors(data):
 
 
 def mirror_copy(image, pairs):
-    """The mirror's copy of image when it matches by size and modified time, else None."""
+    """The first mirror copy of image with the same size and a modified time within a second, else None."""
     for source, mirror in pairs:
         try:
             rel = image.relative_to(source)
@@ -57,10 +58,9 @@ def mirror_copy(image, pairs):
         try:
             a, b = image.stat(), copy.stat()
         except OSError:
-            return None
+            continue
         if a.st_size == b.st_size and abs(a.st_mtime - b.st_mtime) < 1:
             return copy
-        return None
     return None
 
 

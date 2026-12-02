@@ -31,9 +31,10 @@ as a normal PR.
    Tar images start first, then the rest, largest first: a LEAPP reads through a tar to find its
    files, so those are the runs that wait on the disk. `--split` after the jobs number reads every
    second image from a mirror of the corpus, set as `"corpus_mirrors": [{"source": ..., "mirror": ...}]`
-   in the config, when the mirror's copy has the same size and modified time; otherwise from the
-   corpus. Two disks then share the reads. `run_plan.tsv` in the round folder records the order
-   and the drive each image was read from, and the reports name the path that was read.
+   in the config, when the mirror's copy has the same size and a modified time within a second;
+   otherwise from the corpus. Two disks then share the reads. `run_plan.tsv` in the round folder
+   records the scheduled order and the drive chosen for each image, and each report names the
+   path its run read.
 
 3. Run the workflow in a Claude Code session: "run notes-audit/leapp-notes-audit.js inline
    with the args in `<round folder>/args.json`". The session reads the file and passes its text as

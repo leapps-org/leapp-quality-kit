@@ -2,9 +2,9 @@
 # Run a prepared round's profile on each of its corpus keys, largest image first.
 #   run_corpus.sh "<round folder written by prepare.py>" [jobs] [--split]
 # --split reads every second key from a mirror of the corpus ("corpus_mirrors" in the kit config)
-# when the mirror's copy has the same size and modified time; see plan_run.py.
-# Output: <round folder>/run_output/<key>/, logs in <round folder>/logs/, the order and the drive
-# each key read from in <round folder>/run_plan.tsv. Prints only keys that failed.
+# when the mirror's copy has the same size and a modified time within a second; see plan_run.py.
+# Output: <round folder>/run_output/<key>/, logs in <round folder>/logs/, the scheduled order and the
+# drive chosen for each key in <round folder>/run_plan.tsv. Prints only keys that failed.
 R="$1"; shift
 JOBS=8; SPLIT=""
 for A in "$@"; do
