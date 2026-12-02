@@ -43,6 +43,7 @@
   },
 
   "corpus_roots": "/path/to/corpus/corpus-roots.json",
+  "corpus_mirrors": [{"source": "/path/to/corpus", "mirror": "/path/to/backup/corpus"}],
   "core_registries": {
     "aleapp": "/path/to/corpus/Android Extractions/samples.json",
     "ileapp": "/path/to/corpus/iOS Extractions/samples.json",
