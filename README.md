@@ -22,6 +22,23 @@ adapt it to your own tool.
 | `approach-review/` | Builds a packet for one PR (the issue, the diff, the changed functions, where each name is used at the base and in the other cores) for the `leapp-approach-reviewer` agent, which says whether the PR solves the problem the way the repositories already do. Advisory; the gate does not read it. | Claude Code, `gh`, core checkouts |
 | `agents/` | The `leapp-notes-auditor` agent: an independent read of an artifact's description, notes and headers against the code and the run output. The `leapp-approach-reviewer` agent, which reads an `approach-review/` packet. | Claude Code |
 
+## If you contribute artifacts with an AI agent
+
+Most of the setup is already in each core. Clone it and Claude Code loads `.claude/rules/` (the
+house rules, including `leapp-standing-rules.md` and `leapp-traps.md`) and `.claude/skills/`
+(`leapp-new-artifact`, `leapp-corpus-run`, `leapp-validate-globs`, `leapp-sweep-siblings`,
+`lava-data-view`) on its own. Other agents do not read those folders, so point yours at them,
+for example from its own instructions file.
+
+From this kit you need only the auditor. Copy `agents/leapp-notes-auditor.md` into
+`~/.claude/agents/` and run it on your artifact before opening the PR, with the run output from
+your own image. It needs no config file. The rest of the kit (the gate, the Mac reviewer, the
+re-checks and the schema watch) is maintainer tooling and expects a private corpus; your PR goes
+through it after you open it.
+
+Validate on an extraction you are allowed to use: a public test image, or a device of your own
+with only test activity on it. Name the image in the PR.
+
 ## Setup
 
 1. Copy `config.example.json` to `~/.config/leapp-quality-kit/config.json` (or point
