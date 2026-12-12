@@ -363,7 +363,7 @@ def main(argv=None):
             if value == pr['head']:
                 recorded[field] = value
         save_attestation(repo, args.pr, pr['head'], recorded)
-        ledger = bar.load(ATTESTATIONS, repo, args.pr)
+        ledger = bar.load(ATTESTATIONS, repo, args.pr) if BAR_SINCE is not None else {}
         route, problems = decide(pr, runs, statuses, threads, mac_done, recorded.get('mac_report_read'),
                                  recorded.get('owner_approved'), ledger)
         if read_pr(repo, args.pr)['head'] != pr['head']:

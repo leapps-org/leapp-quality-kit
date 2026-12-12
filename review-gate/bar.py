@@ -7,6 +7,7 @@ the repository and outside a deployed release, so it survives a refresh and a se
 """
 import datetime
 import json
+import os
 import re
 
 BAR = (
@@ -88,7 +89,11 @@ def save(folder, repo, number, ledger):
     path = ledger_path(folder, repo, number)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temp = path.with_suffix('.tmp')
-    temp.write_text(json.dumps(ledger, indent=1, sort_keys=True), encoding='utf-8')
+    # Owner-only from creation: the ledger quotes reasons and the owner's words.
+    handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(handle, 'w', encoding='utf-8') as out:
+        out.write(json.dumps(ledger, indent=1, sort_keys=True))
+    os.chmod(temp, 0o600)
     temp.replace(path)
 
 

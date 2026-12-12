@@ -63,6 +63,8 @@ def main(argv=None):
         gate.configure(kit_config.load())
         if repo not in gate.KNOWN_REPOS:
             raise gate.CouldNotCheck(f'{repo} is not a repo this gate knows')
+        if '/' in args.repo and args.repo.casefold() != f'{gate.owner_for(repo)}/{repo}'.casefold():
+            raise gate.CouldNotCheck(f'{args.repo} is not under {gate.owner_for(repo)}, the account the config gives for {repo}')
         threads = gate.read_threads(repo, args.pr)
         ledger = bar.load(gate.ATTESTATIONS, repo, args.pr)
     except (gate.CouldNotCheck, kit_config.ConfigError, bar.LedgerError, KeyError, TypeError) as error:

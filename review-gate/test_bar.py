@@ -147,6 +147,12 @@ class Triage(unittest.TestCase):
             self.assertEqual(ledger['11']['thread'], 'PRRT_11')
             self.assertIn('comment 11 at a.py:5 (open): decline', self.run_triage(folder)[1])
 
+    def test_a_repo_under_another_owner_is_refused(self):
+        out = io.StringIO()
+        with patch.object(triage.kit_config, 'load', return_value=CONFIG), patch('sys.stdout', out):
+            self.assertEqual(triage.main(['someone-else/ALEAPP', '1']), 2)
+        self.assertIn('is not under example-owner', out.getvalue())
+
 
 class Hook(unittest.TestCase):
     def setUp(self):
@@ -216,8 +222,41 @@ class Hook(unittest.TestCase):
             self.assertIsNone(self.hook(command))
 
     def test_a_gh_failure_on_a_covered_push_is_refused(self):
-        with patch.object(guard, 'open_pr', side_effect=gate.CouldNotCheck('gh api failed (exit 1)')):
+        with patch.object(guard, 'open_prs', side_effect=gate.CouldNotCheck('gh api failed (exit 1)')):
             self.assertIn('could not check', self.hook(self.FORK_PUSH, [finding()]))
+
+
+    def test_a_plain_push_checks_the_destination_git_would_use(self):
+        answers = {('remote', 'get-url', 'fork'): 'https://github.com/contrib/ALEAPP.git',
+                   ('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{push}'): 'fork/feat/x',
+                   ('branch', '--show-current'): 'local-name'}
+        seen = []
+
+        def fake_pulls(owner, repo, branch):
+            seen.append((owner, repo, branch))
+            return [{'number': 7, 'head': {'sha': HEAD}}]
+        with patch.object(guard, 'git', side_effect=lambda d, *a: answers.get(a)), \
+                patch.object(guard, 'open_prs', side_effect=fake_pulls):
+            self.assertIn('no bar verdict', self.hook('git push', [finding()]))
+        self.assertEqual(seen, [('contrib', 'ALEAPP', 'feat/x')])
+
+    def test_every_open_pr_on_the_branch_is_checked(self):
+        pulls = [{'number': 8, 'head': {'sha': OLD}}, {'number': 7, 'head': {'sha': HEAD}}]
+        self.assertIn('no bar verdict', self.hook(self.FORK_PUSH, [finding()], pulls=pulls))
+
+    def test_a_thread_id_passed_as_a_variable_is_checked_and_an_unnamed_one_refused(self):
+        node = {'data': {'node': {'pullRequest': {'number': 7, 'repository': {
+            'name': 'ALEAPP', 'owner': {'login': 'example-owner'}}}}}}
+        variable = ('gh api graphql -f query=\'mutation($t:ID!){resolveReviewThread(input:{threadId:$t})'
+                    '{thread{isResolved}}}\' -f threadId=PRRT_11')
+        self.assertIn('no bar verdict', self.hook(variable, [finding()], node=node))
+        unnamed = 'gh api graphql --input body.json  # resolveReviewThread'
+        self.assertIn('does not name its thread', self.hook(unnamed))
+
+    def test_the_ledger_is_owner_only(self):
+        bar.save(pathlib.Path(self.folder.name), 'ALEAPP', 9, {'11': DECLINE})
+        mode = bar.ledger_path(pathlib.Path(self.folder.name), 'ALEAPP', 9).stat().st_mode & 0o777
+        self.assertEqual(mode, 0o600)
 
 
 if __name__ == '__main__':

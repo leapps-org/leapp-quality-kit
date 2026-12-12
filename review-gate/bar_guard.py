@@ -35,6 +35,7 @@ PUSH = re.compile(r'(?:^\s*|[;&|(\n]\s*|\b(?:then|do|else)\s+|\$\(\s*)(?:[A-Za-z
                   r'(?:\S*/)?git\s+((?:-C\s+\S+\s+|-c\s+\S+\s+)*)push\b([^\n;&|)]*)', re.M)
 REPLY = re.compile(r'repos/([^/\s"\']+)/([^/\s"\']+)/pulls/(\d+)/comments/(\d+)/replies')
 RESOLVE = re.compile(r'resolveReviewThread\s*\(\s*input\s*:\s*\{\s*threadId\s*:\s*\\?"([^"\\\s]+)\\?"')
+THREAD_VAR = re.compile(r'-[fF]\s+["\']?threadId=([A-Za-z0-9_-]+)')
 GITHUB = re.compile(r'github\.com[/:]([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?$', re.I)
 VALUE_OPTIONS = {'-o', '--push-option', '--repo', '--receive-pack', '--exec'}
 NODE_QUERY = '''query($id:ID!){node(id:$id){... on PullRequestReviewThread{pullRequest{number
@@ -83,14 +84,22 @@ def push_targets(options, rest, directory):
             positional.append(token)
     if deleting:
         return []
-    remote = positional[0] if positional else 'origin'
+    # With no refspec, git picks the destination from its push configuration; @{push} is that answer.
+    pushed = git(workdir, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{push}') if len(positional) < 2 else None
+    push_remote, _, push_branch = (pushed or '').partition('/')
+    remote = positional[0] if positional else (push_remote or 'origin')
     url = remote if GITHUB.search(remote) else git(workdir, 'remote', 'get-url', remote)
     if '$' in remote or url is None:
         return None
     match = GITHUB.search(url)
     if not match or covered(match[2]) is None:
         return []
-    specs = positional[1:] or [git(workdir, 'branch', '--show-current') or '']
+    if positional[1:]:
+        specs = positional[1:]
+    elif push_branch and push_remote == remote:
+        specs = [f'HEAD:{push_branch}']
+    else:
+        specs = [git(workdir, 'branch', '--show-current') or '']
     targets = []
     for spec in specs:
         spec = spec.lstrip('+')
@@ -109,28 +118,34 @@ def push_targets(options, rest, directory):
     return targets
 
 
-def open_pr(fork_owner, repo, branch):
+def open_prs(fork_owner, repo, branch):
+    """Every open PR whose head is that branch: one branch can be the head of PRs into several bases."""
     owner = gate.owner_for(repo)
-    pulls = gate.gh('api', f'repos/{owner}/{repo}/pulls?state=open&head={fork_owner}:{branch}')
-    return pulls[0] if pulls else None
+    return gate.gh('api', f'repos/{owner}/{repo}/pulls?state=open&per_page=100&head={fork_owner}:{branch}')
 
 
 def check_push(options, rest, directory):
     targets = push_targets(options, rest, directory)
     if targets is None:
-        return None if not mentions_covered(rest) else (
+        return None if not (mentions_covered(rest) or origin_covered(options, directory)) else (
             'This push could not be read, so the bar guard cannot tell which PR it updates. Name the remote and '
             'the branch literally.')
     for fork_owner, repo, branch in targets:
-        pr = open_pr(fork_owner, repo, branch)
-        if pr is None:
-            continue
-        number, head = pr['number'], pr['head']['sha']
-        threads = gate.read_threads(repo, number)
-        problem = bar.push_problem(threads, bar.load(gate.ATTESTATIONS, repo, number), head, repo, number)
-        if problem:
-            return problem
+        for pr in open_prs(fork_owner, repo, branch):
+            number, head = pr['number'], pr['head']['sha']
+            threads = gate.read_threads(repo, number)
+            problem = bar.push_problem(threads, bar.load(gate.ATTESTATIONS, repo, number), head, repo, number)
+            if problem:
+                return problem
     return None
+
+
+def origin_covered(options, directory):
+    found = re.search(r'-C\s+(\S+)', options or '')
+    workdir = os.path.expanduser(found[1].strip('"\'')) if found else directory
+    url = git(workdir, 'remote', 'get-url', 'origin') or ''
+    match = GITHUB.search(url)
+    return bool(match and covered(match[2]))
 
 
 def mentions_covered(text):
@@ -178,7 +193,11 @@ def check_text(text, directory):
         problem = check_reply(match)
         if problem:
             return problem
-    for thread_id in set(RESOLVE.findall(text)):
+    ids = set(RESOLVE.findall(text)) | set(THREAD_VAR.findall(text))
+    if 'resolvereviewthread' in text.lower() and not ids:
+        return ('This resolveReviewThread call does not name its thread literally, so the bar guard cannot check '
+                'it. Put the thread id in the mutation or pass it as -f threadId=<id>.')
+    for thread_id in ids:
         problem = check_resolve(thread_id)
         if problem:
             return problem
