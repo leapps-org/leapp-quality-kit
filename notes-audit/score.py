@@ -161,7 +161,7 @@ def main():
     entry = ledger.setdefault(rnd['core'], {})
     for r in data['results']:
         if r.get('audit') and r.get('results'):
-            entry[r['module']] = {'round': rnd['round'], 'head': rnd['head'][:8]}
+            entry[r['module']] = {'round': rnd['round'], 'head': rnd['head'][:8], **rnd.get('picks', {}).get(r['module'], {})}
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     ledger_path.write_text(json.dumps(ledger, indent=1, sort_keys=True))
     print('report', review / 'Findings.md')
