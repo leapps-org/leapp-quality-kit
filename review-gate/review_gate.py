@@ -22,6 +22,9 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import kit_config  # noqa: E402
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import bar  # noqa: E402
+
 GREPTILE_CHECK = 'Greptile Review'
 # Filled by configure() from the config file.
 OWNER = ''
@@ -35,6 +38,8 @@ KNOWN_REPOS = set()
 HOLDS = {}
 MAC_STORE = ''
 REPO_OWNERS = {}
+# Findings opened at or after this time need a bar verdict (bar_triage.py). None: not enforced.
+BAR_SINCE = None
 
 
 def owner_for(repo):
@@ -45,7 +50,7 @@ def owner_for(repo):
 def configure(data):
     """Set the module's settings from a config dict."""
     global OWNER, OWNER_ID, GREPTILE_REPOS, MAC_REPOS, OWNER_MAC_REPOS, NO_REVIEW_REPOS, APP_REVIEW_LIVE
-    global KNOWN_REPOS, HOLDS, MAC_STORE, ATTESTATIONS, REPO_OWNERS
+    global KNOWN_REPOS, HOLDS, MAC_STORE, ATTESTATIONS, REPO_OWNERS, BAR_SINCE
     OWNER = kit_config.need(data, 'github_owner')
     OWNER_ID = int(kit_config.need(data, 'owner_id'))
     GREPTILE_REPOS = set(data.get('greptile_repos') or [])
@@ -68,6 +73,11 @@ def configure(data):
     REPO_OWNERS = {str(name).lower(): str(owner) for name, owner in owners.items()}
     # Where --mac-report-read and --owner-approved are recorded per commit. Default: beside this file.
     ATTESTATIONS = kit_config.expand(data['attestations_dir']) if data.get('attestations_dir') else DEFAULT_ATTESTATIONS
+    since = data.get('bar_verdicts_since')
+    try:
+        BAR_SINCE = bar.parse_time(since) if since else None
+    except (TypeError, ValueError) as error:
+        raise kit_config.ConfigError(f'"bar_verdicts_since" must be an ISO time with a zone in {kit_config.path_of()}') from error
 
 
 OK_CONCLUSIONS = {'success', 'skipped', 'neutral'}
@@ -75,7 +85,8 @@ DEFAULT_ATTESTATIONS = pathlib.Path(__file__).resolve().parent / 'attestations'
 ATTESTATIONS = DEFAULT_ATTESTATIONS
 THREADS_QUERY = '''query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){
 pullRequest(number:$n){reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor}
-nodes{isResolved isOutdated resolvedBy{login} path line comments(first:100){nodes{author{login} body}}}}}}}'''
+nodes{id isResolved isOutdated resolvedBy{login} path line originalLine
+comments(first:100){nodes{databaseId createdAt author{login} body originalCommit{oid}}}}}}}}'''
 
 
 class CouldNotCheck(Exception):
@@ -225,7 +236,17 @@ def mac_review_done(repo, number, head, store=None):
         raise CouldNotCheck(f'The Mac review database could not be read ({type(error).__name__})') from error
 
 
-def decide(pr, runs, statuses, threads, mac_done, mac_report_read=None, owner_approved=None):
+def verdict_problems(repo, number, threads, ledger, since):
+    """A finding opened since the cutoff needs a recorded bar verdict, so whether it blocked was decided
+    against the bar and written down, not only in a session's head."""
+    if since is None:
+        return []
+    return [f'Finding at {bar.where(t)} (comment {bar.finding_id(t)}) has no bar verdict. '
+            f'Record one: bar_triage.py {repo} {number} {bar.finding_id(t)} <verdict> ...'
+            for t in bar.missing(threads, ledger or {}, since)]
+
+
+def decide(pr, runs, statuses, threads, mac_done, mac_report_read=None, owner_approved=None, ledger=None):
     repo, head = pr['repo'], pr['head']
     route = route_for(repo, pr['author_id'])
     problems = []
@@ -246,6 +267,7 @@ def decide(pr, runs, statuses, threads, mac_done, mac_report_read=None, owner_ap
         elif mac_report_read != head:
             problems.append(f'Read the Mac review report, address it, then rerun with --mac-report-read {head}')
     problems += thread_problems(threads, route, owner_approved == head)
+    problems += verdict_problems(repo, pr.get('number'), threads, ledger, BAR_SINCE)
     hold = HOLDS.get((repo, pr.get('number')))
     if hold and owner_approved != head:
         problems.append(f'On hold: {hold}. Do not merge until the owner says so')
@@ -341,11 +363,12 @@ def main(argv=None):
             if value == pr['head']:
                 recorded[field] = value
         save_attestation(repo, args.pr, pr['head'], recorded)
+        ledger = bar.load(ATTESTATIONS, repo, args.pr) if BAR_SINCE is not None else {}
         route, problems = decide(pr, runs, statuses, threads, mac_done, recorded.get('mac_report_read'),
-                                 recorded.get('owner_approved'))
+                                 recorded.get('owner_approved'), ledger)
         if read_pr(repo, args.pr)['head'] != pr['head']:
             raise CouldNotCheck('The PR head moved during the check')
-    except (CouldNotCheck, kit_config.ConfigError, KeyError, TypeError, ValueError) as error:
+    except (CouldNotCheck, kit_config.ConfigError, bar.LedgerError, KeyError, TypeError, ValueError) as error:
         print(f'COULD NOT CHECK {repo} #{args.pr}: {error}')
         return 2
     print(f"{repo} #{args.pr} at {pr['head']} (route: {route})")
@@ -359,6 +382,8 @@ def main(argv=None):
         print('BLOCKED')
         for problem in problems:
             print(f'- {problem}')
+        if any(p.startswith(('Review thread', 'Finding at', 'Greptile P', 'Read the Mac review')) for p in problems):
+            print(f'Before fixing or answering a finding, judge it against the bar. {bar.BAR}')
         return 1
     print('MAY MERGE')
     print(f"gh pr merge {args.pr} --repo {owner_for(repo)}/{repo} --merge --delete-branch --match-head-commit {pr['head']}")

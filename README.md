@@ -44,7 +44,7 @@ with only test activity on it. Name the image in the PR.
 1. Copy `config.example.json` to `~/.config/leapp-quality-kit/config.json` (or point
    `LEAPP_QUALITY_CONFIG` at another path) and fill it in: your GitHub login and numeric user id,
    which repositories each reviewer covers, any held PRs, where your core checkouts are, where the
-   corpus registries are, and a work folder for output. The optional keys (`attestations_dir`,
+   corpus registries are, and a work folder for output. The optional keys (`attestations_dir`, `bar_verdicts_since`,
    `notes_audit`, `recheck_weekly_cores`, `unread_columns`, `private_queue`, `app_review_setup`) keep local state out of the checkout
    and are described in each folder's README.
 2. For the auditor and the approach reviewer, copy `agents/leapp-notes-auditor.md` and
@@ -55,7 +55,8 @@ with only test activity on it. Name the image in the PR.
 {
   "hooks": {
     "PreToolUse": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 /path/to/leapp-quality-kit/review-gate/merge_guard.py"}]}
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 /path/to/leapp-quality-kit/review-gate/merge_guard.py"}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 /path/to/leapp-quality-kit/review-gate/bar_guard.py"}]}
     ]
   }
 }
@@ -95,6 +96,35 @@ contributor PR, a held PR, or a high-severity thread someone other than the revi
 
 `wait_gate.py` reruns the gate every five minutes for up to two hours and exits when there is
 something to act on. It never merges and never passes those two flags.
+
+## The merge bar for review findings
+
+A review finding blocks a merge only if it meets one of four conditions, printed in full by every
+tool below: unchanged evidence gives wrong or missing output in a normal ingest; one bad read loses a
+file with no record; damaged evidence is presented as good; or the code can delete the only good
+copy, write outside the case, modify evidence or put a false statement in a report. Input that only
+someone building it on purpose would produce is not a normal ingest. Below the bar, the answer is a
+reply, with a follow-up issue if the finding is worth doing later.
+
+The decision is written down, not left to whoever is working the PR:
+
+    python3 review-gate/bar_triage.py <repo> <pr>                       list findings and verdicts
+    python3 review-gate/bar_triage.py <repo> <pr> <comment id> <verdict> ...
+
+A verdict is `block` (names the condition with `--criterion` and needs `--natural yes`, so crafted
+input cannot be recorded as a block), `later` (links its issue), `decline`, or `owner-fix` (below the
+bar, fixed because the owner asked, quoting their words). Every verdict needs `--why`. Verdicts are
+kept per PR under `<attestations_dir>/verdicts/`, outside the checkout.
+
+- The gate refuses a merge while a finding opened at or after `bar_verdicts_since` has no verdict.
+  Without that key nothing is enforced, so older PRs are not blocked by findings from before it.
+- `bar_guard.py`, a `PreToolUse` hook, refuses a `git push` to a covered PR's branch (a contributor's
+  fork too) while a finding on the PR's head has no verdict, and when every finding on the head is
+  recorded as below the bar. It refuses a reply to a finding, or resolving its thread, until the
+  finding has a verdict. Pushes to branches with no open PR, and ordinary commands, are not touched.
+
+A verdict is a statement by whoever records it. The tools check that it is complete and consistent,
+not that it is true.
 
 The Greptile route reads Greptile's check run and its review threads. The Mac route reads a local
 SQLite store of finished reviews (`mac_review_store` in the config), which `mac-pr-reviewer/` writes.
