@@ -259,5 +259,22 @@ class Hook(unittest.TestCase):
         self.assertEqual(mode, 0o600)
 
 
+    def test_a_branch_name_cannot_change_the_pr_filter(self):
+        seen = []
+        with patch.object(guard.gate, 'gh', side_effect=lambda *a: seen.append(a[1]) or []):
+            guard.gate.configure(self.config)
+            guard.open_prs('contrib', 'ALEAPP', 'feat&state=closed')
+        self.assertIn('head=contrib%3Afeat%26state%3Dclosed', seen[0])
+
+    def test_a_thread_id_field_without_the_mutation_is_not_checked(self):
+        self.assertIsNone(self.hook('gh api graphql -f query=@q.graphql -f threadId=PRRT_11 # push'))
+
+    def test_a_failed_check_of_a_push_inside_a_script_denies(self):
+        script = pathlib.Path(self.folder.name) / 'ship.sh'
+        script.write_text(self.FORK_PUSH + '\n', encoding='utf-8')
+        with patch.object(guard, 'open_prs', side_effect=gate.CouldNotCheck('gh api failed (exit 1)')):
+            self.assertIn('could not check', self.hook(f'bash {script}', [finding()]))
+
+
 if __name__ == '__main__':
     unittest.main()

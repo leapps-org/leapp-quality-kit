@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess
 import sys
+import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -121,7 +122,8 @@ def push_targets(options, rest, directory):
 def open_prs(fork_owner, repo, branch):
     """Every open PR whose head is that branch: one branch can be the head of PRs into several bases."""
     owner = gate.owner_for(repo)
-    return gate.gh('api', f'repos/{owner}/{repo}/pulls?state=open&per_page=100&head={fork_owner}:{branch}')
+    head = urllib.parse.quote(f'{fork_owner}:{branch}', safe='')
+    return gate.gh('api', f'repos/{owner}/{repo}/pulls?state=open&per_page=100&head={head}')
 
 
 def check_push(options, rest, directory):
@@ -193,8 +195,9 @@ def check_text(text, directory):
         problem = check_reply(match)
         if problem:
             return problem
-    ids = set(RESOLVE.findall(text)) | set(THREAD_VAR.findall(text))
-    if 'resolvereviewthread' in text.lower() and not ids:
+    resolving = 'resolvereviewthread' in text.lower()
+    ids = (set(RESOLVE.findall(text)) | set(THREAD_VAR.findall(text))) if resolving else set()
+    if resolving and not ids:
         return ('This resolveReviewThread call does not name its thread literally, so the bar guard cannot check '
                 'it. Put the thread id in the mutation or pass it as -f threadId=<id>.')
     for thread_id in ids:
@@ -217,6 +220,16 @@ def check_command(command, cwd):
             if problem:
                 return problem
     return None
+
+
+def script_has_trigger(command, cwd):
+    """Whether a script the command runs pushes, replies or resolves, so a failed check there also denies."""
+    try:
+        joined = command.replace('\\\n', ' ')
+        return any(any(word in mg.script_text(m.group(1), cwd).lower() for word in TRIGGERS)
+                   for m in mg.SCRIPT.finditer(joined))
+    except Exception:  # pylint: disable=broad-exception-caught
+        return True
 
 
 def main():
@@ -242,7 +255,7 @@ def main():
         problem = check_command(command, payload.get('cwd'))
     except (gate.CouldNotCheck, bar.LedgerError, kit_config.ConfigError, OSError, subprocess.SubprocessError,
             KeyError, TypeError, ValueError) as error:
-        if any(word in lowered for word in TRIGGERS):
+        if any(word in lowered for word in TRIGGERS) or script_has_trigger(command, payload.get('cwd')):
             return deny(f'The bar guard could not check this command ({type(error).__name__}: {error}). '
                         'Retry; if it keeps failing, ask the owner.')
         return 0
