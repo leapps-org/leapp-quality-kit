@@ -17,12 +17,15 @@ as a normal PR.
 ## Steps
 
 1. Prepare the round. With no `--modules`, it takes the next `--count` modules nobody has audited,
-   in a fixed hash order, kept to `--max-images` corpus keys:
+   kept to `--max-images` corpus keys. Half are the oldest by `creation_date`, whatever the length of
+   their notes, and the rest are in a fixed hash order among modules with at least 400 characters of
+   notes. `--oldest N` changes the split (0 turns it off):
 
        python3 notes-audit/prepare.py --repo ~/src/ALEAPP --round 3 --count 10
 
    The round folder is `<notes_audit.input_dir>/<CORE> round <n>/` (by default under `work_dir`). It holds the code at
-   the pinned commit (`src/`), the profile, `keys.txt`, `round.json` and `args.json`.
+   the pinned commit (`src/`), the profile, `keys.txt`, `args.json` and `round.json`.
+   `round.json` and the ledger record how each module was picked.
 
 2. Run the corpus (the jobs number is the parallel cap, 8 by default; check `uptime` first):
 

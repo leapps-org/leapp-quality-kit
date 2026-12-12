@@ -4,6 +4,7 @@ Exports the repo's origin/main at a pinned commit, picks the modules and their c
 writes the LEAPP profile and the control sentences, and writes args.json for the workflow.
 
   python3 prepare.py --repo ~/src/ALEAPP --round 3 --count 10
+  python3 prepare.py --repo ~/src/ALEAPP --round 3 --count 10 --oldest 0
   python3 prepare.py --repo ~/src/ALEAPP --round 3 --modules wifiProfiles what3words
 
 The corpus registry per core and the work folder come from the kit's config file.
@@ -25,6 +26,9 @@ import kit_config  # noqa: E402
 
 ARCHIVES = ('.zip', '.tar', '.tar.gz', '.tgz')
 PROFILE_EXT = {'aleapp': 'alprofile', 'ileapp': 'ilprofile', 'rleapp': 'rlprofile', 'dleapp': 'dlprofile', 'vleapp': 'vlprofile'}
+
+# A module with less notes text than this has little for a notes audit to read; see select().
+MIN_NOTES = 400
 
 
 def meta_of(path):
@@ -65,6 +69,49 @@ def module_keys(meta, usable):
     return sorted(set(top) | cited), bool(with_rows)
 
 
+def created(meta):
+    """The earliest creation_date among a module's artifacts as YYYY-MM-DD, or '' when none is readable."""
+    found = [re.fullmatch(r'(\d{4})[-/](\d{2})[-/](\d{2})', str(v.get('creation_date') or '').strip())
+             for v in meta.values() if isinstance(v, dict)]
+    return min(('-'.join(m.groups()) for m in found if m), default='')
+
+
+def candidate(module, meta, usable, max_notes):
+    """The module as a round candidate, or None when it has no usable rows or too much notes text."""
+    total = sum(len(str(v.get('notes') or '')) for v in meta.values() if isinstance(v, dict))
+    keys, has_rows = module_keys(meta, usable)
+    if not has_rows or total > max_notes:
+        return None
+    return {'module': module, 'keys': keys, 'created': created(meta), 'notes': total}
+
+
+def select(core, candidates, count, oldest, max_images, min_notes=MIN_NOTES):
+    """Pick a round: the `oldest` oldest modules by creation date, then the rest in a fixed hash order.
+
+    The oldest part takes modules with any amount of notes text, because many early modules have almost none and the
+    minimum would keep them out of every round. The rest keep the minimum. A module whose keys would push the
+    round past max_images is passed over in both parts. Returns the picks, each marked 'oldest' or 'order'."""
+    def in_hash_order(c):
+        return hashlib.sha256(f"{core}:{c['module']}".encode()).hexdigest()
+
+    chosen, images = [], set()
+
+    def take(pool, limit, pick):
+        for c in pool:
+            if len(chosen) >= limit:
+                return
+            if len(images | set(c['keys'])) <= max_images:
+                chosen.append({**c, 'pick': pick})
+                images.update(c['keys'])
+
+    dated = sorted((c for c in candidates if c['created']), key=lambda c: (c['created'], in_hash_order(c)))
+    take(dated, min(oldest, count), 'oldest')
+    picked = {c['module'] for c in chosen}
+    take(sorted((c for c in candidates if c['module'] not in picked and c['notes'] >= min_notes), key=in_hash_order),
+         count, 'order')
+    return chosen
+
+
 def controls(module, meta, size=6):
     """Sentences of the module's own text, in hash order, for the workflow to pick unflagged controls from."""
     pool = {}
@@ -85,10 +132,14 @@ def main():
     parser.add_argument('--round', required=True, help='round label, used in the folder name and the ledger')
     parser.add_argument('--modules', nargs='*', help='module names; default is the next --count unaudited modules')
     parser.add_argument('--count', type=int, default=10)
+    parser.add_argument('--oldest', type=int, help='how many of --count are the oldest modules by creation date; default half')
     parser.add_argument('--max-images', type=int, default=8)
     parser.add_argument('--max-notes', type=int, default=12000, help='skip modules with more notes text than this')
     parser.add_argument('--out', type=Path, help='default <notes_audit.input_dir>/<CORE> round <round>')
     a = parser.parse_args()
+    oldest = a.count // 2 if a.oldest is None else a.oldest
+    if not 0 <= oldest <= a.count:
+        sys.exit(f'FAIL --oldest must be between 0 and --count ({a.count})')
     try:
         config = kit_config.load()
         registries = kit_config.need(config, 'core_registries')
@@ -140,25 +191,14 @@ def main():
             if module not in metas:
                 sys.exit(f'FAIL no artifact block in {module}')
             keys, _ = module_keys(metas[module], usable)
-            chosen.append({'module': module, 'keys': keys})
+            chosen.append({'module': module, 'keys': keys, 'created': created(metas[module]), 'pick': 'named'})
             images |= set(keys)
     else:
-        candidates = []
-        for module, meta in metas.items():
-            if module in done:
-                continue
-            total = sum(len(str(v.get('notes') or '')) for v in meta.values() if isinstance(v, dict))
-            keys, has_rows = module_keys(meta, usable)
-            if 400 <= total <= a.max_notes and has_rows:
-                candidates.append({'module': module, 'keys': keys})
-        candidates.sort(key=lambda c: hashlib.sha256(f"{core}:{c['module']}".encode()).hexdigest())
-        for c in candidates:
-            if len(chosen) == a.count:
-                break
-            if len(images | set(c['keys'])) <= a.max_images:
-                chosen.append(c)
-                images |= set(c['keys'])
-        print('candidates', len(candidates))
+        candidates = [c for module, meta in metas.items() if module not in done
+                      and (c := candidate(module, meta, usable, a.max_notes))]
+        chosen = select(core, candidates, a.count, oldest, a.max_images)
+        images = {k for c in chosen for k in c['keys']}
+        print('candidates', len(candidates), 'of which short notes', sum(c['notes'] < MIN_NOTES for c in candidates))
     no_keys = [c['module'] for c in chosen if not c['keys']]
     if no_keys:
         print('WARNING no usable sample_data key for', no_keys, '; the auditor will have no run output for them')
@@ -168,13 +208,15 @@ def main():
     (out / profile).write_text(json.dumps({'leapp': key, 'format_version': 1, 'plugins': plugins}))
     (out / 'keys.txt').write_text(''.join(f'{k}\n' for k in sorted(images)))
     args = {'root': str(out), 'head': head, 'core': core, 'src': 'src',
-            'modules': [{**c, 'candidates': controls(c['module'], metas[c['module']])} for c in chosen]}
+            'modules': [{'module': c['module'], 'keys': c['keys'],
+                         'candidates': controls(c['module'], metas[c['module']])} for c in chosen]}
     (out / 'args.json').write_text(json.dumps(args, ensure_ascii=False))
     (out / 'round.json').write_text(json.dumps({'core': core, 'round': a.round, 'head': head, 'registry': registry, 'profile': profile,
-                                                'modules': [c['module'] for c in chosen], 'images': sorted(images)}, indent=1))
+                                                'modules': [c['module'] for c in chosen], 'images': sorted(images),
+                                                'picks': {c['module']: {'pick': c['pick'], 'created': c['created']} for c in chosen}}, indent=1))
     print('head', head[:8], 'modules', len(chosen), 'images', len(images), 'plugins', len(plugins))
     for c in chosen:
-        print(' ', c['module'], c['keys'])
+        print(' ', c['pick'], c['created'] or 'undated', c['module'], c['keys'])
     print('folder', out)
 
 
