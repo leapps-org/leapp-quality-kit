@@ -28,6 +28,8 @@ workflow YAML.
 6. The worker checks the result's shape, rechecks the PR author and revision, keeps only findings
    that sit on a line of the current patch, and posts them as one review. Each finding is quoted
    text with `@` mentions disabled.
+   GitHub serves no patch for a very large file, so a finding in one is never posted. The report
+   lists it under "Findings withheld from the PR".
 7. The full report is written to `<state>/reports/PR-<number>-<head>.md`, and a row goes into the
    `reviews` table of `reviews.sqlite3` in the same folder. That table is what the review gate's
    Mac route reads, and `<state>` comes from the same `mac_review_store` setting.

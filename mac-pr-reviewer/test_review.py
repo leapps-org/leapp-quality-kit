@@ -124,6 +124,20 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(self.posts, [])
         report = pilot.STATE / "reports" / f"PR-1-{self.head}.md"
         self.assertIn("Withheld 1 inline finding", report.read_text())
+        self.assertIn("## Findings withheld from the PR", report.read_text())
+        self.assertIn("`scripts/artifacts/other.py:9`: Off the diff.", report.read_text())
+        self.assertNotIn("## Findings posted", report.read_text())
+
+    def test_posted_and_withheld_findings_are_both_in_the_report(self):
+        pilot.finish(self.db, 1, self.head, "private notes",
+                     self.comments + [{"path": "scripts/artifacts/other.py", "line": 9, "body": "Off the diff."}])
+        self.assertEqual(len(self.posts[0]["comments"]), len(self.comments))
+        self.assertNotIn("Off the diff.", json.dumps(self.posts))
+        text = (pilot.STATE / "reports" / f"PR-1-{self.head}.md").read_text()
+        posted, withheld = text.split("## Findings withheld from the PR")
+        self.assertIn("A test finding.", posted)
+        self.assertNotIn("A test finding.", withheld)
+        self.assertIn("`scripts/artifacts/other.py:9`: Off the diff.", withheld)
 
     def test_stale_draft_and_closed(self):
         self.pr["draft"] = True
