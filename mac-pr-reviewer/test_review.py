@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import mac_review_worker as worker
 import review_leapp_pr as pilot
 from kit_test_config import OWNER_LOGIN, start, use
 
@@ -124,6 +125,35 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(self.posts, [])
         report = pilot.STATE / "reports" / f"PR-1-{self.head}.md"
         self.assertIn("Withheld 1 inline finding", report.read_text())
+        self.assertIn("## Findings withheld from the PR", report.read_text())
+        self.assertIn("`scripts/artifacts/other.py:9`: Off the diff.", report.read_text())
+        self.assertNotIn("## Findings posted", report.read_text())
+
+    def test_posted_and_withheld_findings_are_both_in_the_report(self):
+        pilot.finish(self.db, 1, self.head, "private notes",
+                     self.comments + [{"path": "scripts/artifacts/other.py", "line": 9, "body": "Off the diff."}])
+        self.assertEqual(len(self.posts[0]["comments"]), len(self.comments))
+        self.assertNotIn("Off the diff.", json.dumps(self.posts))
+        text = (pilot.STATE / "reports" / f"PR-1-{self.head}.md").read_text()
+        posted, withheld = text.split("## Findings withheld from the PR")
+        self.assertIn("A test finding.", posted)
+        self.assertNotIn("A test finding.", withheld)
+        self.assertIn("`scripts/artifacts/other.py:9`: Off the diff.", withheld)
+
+    def test_packet_leaves_out_replies_only_when_it_is_too_long(self):
+        found = [{"id": 1, "path": "a.py", "body": "A finding."},
+                 {"id": 2, "path": "a.py", "body": "Our reply.", "in_reply_to_id": 1}]
+        info = {"delivery": "contributor", "head": self.head, "changed_paths": []}
+        with patch.object(worker.pilot, "checked_pr", return_value={"base": {"sha": "b" * 40}}), \
+                patch.object(worker.pilot, "context", return_value=info), \
+                patch.object(worker.pilot, "api", side_effect=lambda path, **_k: found if "/pulls/1/comments" in path else []), \
+                patch.object(worker, "gh", return_value="diff"), patch.object(worker, "verified_vendored", return_value={}), \
+                patch.object(worker, "ci_skipped", return_value=False):
+            whole = worker.review_packet(1, self.head, [])
+            with patch.object(worker, "PACKET_LIMIT", len(json.dumps(whole)) - 1):
+                cut = worker.review_packet(1, self.head, [])
+        self.assertEqual([c["body"] for c in whole["prior_inline_comments"]], ["A finding.", "Our reply."])
+        self.assertEqual([c["body"] for c in cut["prior_inline_comments"]], ["A finding."])
 
     def test_stale_draft_and_closed(self):
         self.pr["draft"] = True

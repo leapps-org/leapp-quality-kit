@@ -134,13 +134,19 @@ def checked_pr(number, head):
     return pr
 
 
-def private_report(summary, comments):
-    """Include the actual inline findings even if the model summary covers only CI."""
-    if not comments:
+def private_report(summary, comments, withheld=()):
+    """Include the actual inline findings even if the model summary covers only CI.
+
+    A withheld finding is in no other place: GitHub serves no patch for a very large file, so
+    every finding in one is kept off the PR, and the owner can only judge it from this report."""
+    if not comments and not withheld:
         return summary
-    lines = [summary.rstrip(), "", "## Findings posted on this revision", ""]
-    for index, comment in enumerate(comments, 1):
-        lines.append(f"{index}. `{comment['path']}:{comment['line']}`: {comment['body']}")
+    lines = [summary.rstrip()]
+    for title, found in (("Findings posted on this revision", comments),
+                         ("Findings withheld from the PR, to judge here", withheld)):
+        if found:
+            lines += ["", f"## {title}", ""]
+            lines += [f"{index}. `{c['path']}:{c['line']}`: {c['body']}" for index, c in enumerate(found, 1)]
     return "\n".join(lines) + "\n"
 
 
@@ -154,13 +160,14 @@ def finish(db, number, head, summary, comments):
         audience = route(checked_pr(number, head))
         if audience == "skip":
             return "Skipped owner PR"
+        withheld = []
         if comments:
             files = api(f"{REPO}/pulls/{number}/files?per_page=100", pages=True)
             original = comments
             comments = review_boundary.public_findings(files, original)
-            withheld = len(original) - len(comments)
+            withheld = [c for c in original if c not in comments]
             if withheld:
-                summary += f"\n\nWithheld {withheld} inline finding(s) that could not be validated against the current diff."
+                summary += f"\n\nWithheld {len(withheld)} inline finding(s) that could not be validated against the current diff."
         # Inline findings are public on both routes. The summary and corpus results stay local.
         if comments:
             endpoint = f"{REPO}/pulls/{number}/reviews"
@@ -183,7 +190,7 @@ def finish(db, number, head, summary, comments):
                                     "body": f"{marker}\nAutomated {PROJECT} review."})
         if audience == "private":
             checked_pr(number, head)
-        summary = private_report(summary, comments)
+        summary = private_report(summary, comments, withheld)
         reports = STATE / "reports"
         reports.mkdir(mode=0o700, exist_ok=True)
         report = reports / f"PR-{number}-{head}.md"
