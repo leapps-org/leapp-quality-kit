@@ -36,6 +36,8 @@ return an empty corpus_checks array. Never invoke tools."""
 FINDING = {"type": "object", "properties": {
     "path": {"type": "string"}, "line": {"type": "integer"}, "body": {"type": "string"}},
     "required": ["path", "line", "body"], "additionalProperties": False}
+# The model refuses input over 1,048,576 characters. The difference is room for its instructions.
+PACKET_LIMIT = 1_040_000
 SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"},
           "public_comments": {"type": "array", "items": FINDING},
           "corpus_checks": {"type": "array", "items": corpus_check.SCHEMA}},
@@ -338,12 +340,15 @@ def review_packet(number, head, runs):
             guides[path] = pilot.api(f"{pilot.REPO}/contents/{quote(path)}?ref={pr['base']['sha']}",
                                      raw=True)
     pilot.checked_pr(number, head)
-    return {"context": info, "ci": runs, "head_requested_ci_skip": ci_skipped(head), "fixture_bot": fixtures,
-            # Replies are left out: on a long PR they push the packet past the model's input limit.
-            "prior_inline_comments": [{"path": r["path"], "body": r["body"]} for r in existing
-                                      if not r.get("in_reply_to_id")],
+    packet = {"context": info, "ci": runs, "head_requested_ci_skip": ci_skipped(head), "fixture_bot": fixtures,
+            "prior_inline_comments": [{"path": r["path"], "body": r["body"]} for r in existing],
             "trusted_base_guidance": guides, "verified_vendored": sorted(vendored.values(),
             key=lambda v: v["path"]), "diff": diff}
+    if len(json.dumps(packet)) > PACKET_LIMIT:
+        # Replies carry corrections, so they go only when the review would otherwise be refused.
+        packet["prior_inline_comments"] = [{"path": r["path"], "body": r["body"]} for r in existing
+                                           if not r.get("in_reply_to_id")]
+    return packet
 
 
 def analyze(packet):

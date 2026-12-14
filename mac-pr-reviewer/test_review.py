@@ -140,7 +140,7 @@ class PilotTest(unittest.TestCase):
         self.assertNotIn("A test finding.", withheld)
         self.assertIn("`scripts/artifacts/other.py:9`: Off the diff.", withheld)
 
-    def test_packet_leaves_out_replies_to_findings(self):
+    def test_packet_leaves_out_replies_only_when_it_is_too_long(self):
         found = [{"id": 1, "path": "a.py", "body": "A finding."},
                  {"id": 2, "path": "a.py", "body": "Our reply.", "in_reply_to_id": 1}]
         info = {"delivery": "contributor", "head": self.head, "changed_paths": []}
@@ -149,8 +149,11 @@ class PilotTest(unittest.TestCase):
                 patch.object(worker.pilot, "api", side_effect=lambda path, **_k: found if "/pulls/1/comments" in path else []), \
                 patch.object(worker, "gh", return_value="diff"), patch.object(worker, "verified_vendored", return_value={}), \
                 patch.object(worker, "ci_skipped", return_value=False):
-            packet = worker.review_packet(1, self.head, [])
-        self.assertEqual(packet["prior_inline_comments"], [{"path": "a.py", "body": "A finding."}])
+            whole = worker.review_packet(1, self.head, [])
+            with patch.object(worker, "PACKET_LIMIT", len(json.dumps(whole)) - 1):
+                cut = worker.review_packet(1, self.head, [])
+        self.assertEqual([c["body"] for c in whole["prior_inline_comments"]], ["A finding.", "Our reply."])
+        self.assertEqual([c["body"] for c in cut["prior_inline_comments"]], ["A finding."])
 
     def test_stale_draft_and_closed(self):
         self.pr["draft"] = True
