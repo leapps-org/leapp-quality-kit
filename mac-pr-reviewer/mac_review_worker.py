@@ -339,7 +339,9 @@ def review_packet(number, head, runs):
                                      raw=True)
     pilot.checked_pr(number, head)
     return {"context": info, "ci": runs, "head_requested_ci_skip": ci_skipped(head), "fixture_bot": fixtures,
-            "prior_inline_comments": [{"path": r["path"], "body": r["body"]} for r in existing],
+            # Replies are left out: on a long PR they push the packet past the model's input limit.
+            "prior_inline_comments": [{"path": r["path"], "body": r["body"]} for r in existing
+                                      if not r.get("in_reply_to_id")],
             "trusted_base_guidance": guides, "verified_vendored": sorted(vendored.values(),
             key=lambda v: v["path"]), "diff": diff}
 

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import mac_review_worker as worker
 import review_leapp_pr as pilot
 from kit_test_config import OWNER_LOGIN, start, use
 
@@ -138,6 +139,18 @@ class PilotTest(unittest.TestCase):
         self.assertIn("A test finding.", posted)
         self.assertNotIn("A test finding.", withheld)
         self.assertIn("`scripts/artifacts/other.py:9`: Off the diff.", withheld)
+
+    def test_packet_leaves_out_replies_to_findings(self):
+        found = [{"id": 1, "path": "a.py", "body": "A finding."},
+                 {"id": 2, "path": "a.py", "body": "Our reply.", "in_reply_to_id": 1}]
+        info = {"delivery": "contributor", "head": self.head, "changed_paths": []}
+        with patch.object(worker.pilot, "checked_pr", return_value={"base": {"sha": "b" * 40}}), \
+                patch.object(worker.pilot, "context", return_value=info), \
+                patch.object(worker.pilot, "api", side_effect=lambda path, **_k: found if "/pulls/1/comments" in path else []), \
+                patch.object(worker, "gh", return_value="diff"), patch.object(worker, "verified_vendored", return_value={}), \
+                patch.object(worker, "ci_skipped", return_value=False):
+            packet = worker.review_packet(1, self.head, [])
+        self.assertEqual(packet["prior_inline_comments"], [{"path": "a.py", "body": "A finding."}])
 
     def test_stale_draft_and_closed(self):
         self.pr["draft"] = True
