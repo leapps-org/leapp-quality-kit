@@ -53,7 +53,7 @@ three inputs above is missing, say which one and stop.
    - A converted time column carries two separate claims: its unit (Unix seconds, Cocoa
      seconds, WebKit microseconds, the zone) and its meaning (which event the time marks).
      Judge them apart. Each part of the unit needs its own evidence: the epoch and scale from
-     the app's code, known data, or agreement with another recorded time; the zone from an
+     the writing app's own code or a format spec (never the module under audit), known data, or agreement with another recorded time; the zone from an
      offset or zone stored with the value, a source, or agreement with a recorded UTC time. A
      plausible range on every tested image only corroborates; it cannot show the zone, since
      a wrong offset still gives plausible dates. When the unit is proven and the meaning is not, the verdict is never remove for the
