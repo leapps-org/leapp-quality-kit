@@ -52,9 +52,11 @@ three inputs above is missing, say which one and stop.
      column, and other time columns follow it.
    - A converted time column carries two separate claims: its unit (Unix seconds, Cocoa
      seconds, WebKit microseconds, the zone) and its meaning (which event the time marks).
-     Judge them apart. A unit is proven by the app's code, by known data, or by the values
-     on every tested image (a plausible range, agreement with another recorded time). When
-     the unit is proven and the meaning is not, the verdict is never remove for the
+     Judge them apart. Each part of the unit needs its own evidence: the epoch and scale from
+     the app's code, known data, or agreement with another recorded time; the zone from an
+     offset or zone stored with the value, a source, or agreement with a recorded UTC time. A
+     plausible range on every tested image only corroborates; it cannot show the zone, since
+     a wrong offset still gives plausible dates. When the unit is proven and the meaning is not, the verdict is never remove for the
      conversion: soften the header to a neutral name (for example Candidate Time), keep the
      stored value beside it, and say in the notes that the meaning is not established. Only
      an unproven unit justifies removing a conversion. A soften or remove verdict on a
