@@ -50,6 +50,15 @@ three inputs above is missing, say which one and stop.
      (2026-11-26). The list grows, so grep it again rather than trusting this one.
    - Timestamps: epoch and zone are sourced per column, the primary event time is the first
      column, and other time columns follow it.
+   - A converted time column carries two separate claims: its unit (Unix seconds, Cocoa
+     seconds, WebKit microseconds, the zone) and its meaning (which event the time marks).
+     Judge them apart. A unit is proven by the app's code, by known data, or by the values
+     on every tested image (a plausible range, agreement with another recorded time). When
+     the unit is proven and the meaning is not, the verdict is never remove for the
+     conversion: soften the header to a neutral name (for example Candidate Time), keep the
+     stored value beside it, and say in the notes that the meaning is not established. Only
+     an unproven unit justifies removing a conversion. A soften or remove verdict on a
+     converted column names which of the two is unsupported.
    - The third return element is a real source path.
    - `author` is unversioned.
    - The phrase "ground truth" does not appear. The wording is "known data".
