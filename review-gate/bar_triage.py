@@ -6,8 +6,11 @@
     bar_triage.py <repo> <pr> <comment id> later --issue <issue URL> --why "..."
     bar_triage.py <repo> <pr> <comment id> decline --why "..."
     bar_triage.py <repo> <pr> <comment id> owner-fix --owner-said "<the owner's words>" --why "..."
+    bar_triage.py <repo> <pr> --withheld <head sha>:<item> <verdict> ...   a finding the Mac report withheld
 
-The comment id is the finding's first comment, the id a reply addresses (the list prints it).
+The comment id is the finding's first comment, the id a reply addresses (the list prints it). A finding the
+Mac reviewer kept off the PR has no comment: name it by the head it was raised on and its number in the report's
+withheld list. Its verdict lets a push to that head through like a posted finding's; it needs no reply.
 block: the finding meets condition N of the bar on input a device or app writes on its own.
 later: below the bar but worth doing, with its follow-up issue. decline: below the bar, not worth it.
 owner-fix: below the bar, fixed because the owner asked in their own words.
@@ -20,6 +23,7 @@ Exit codes: 0 recorded or listed, 1 refused, 2 could not check.
 import argparse
 import datetime
 import pathlib
+import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -40,6 +44,10 @@ def listing(repo, number, threads, ledger):
         state = 'resolved' if thread.get('isResolved') else 'open'
         verdict = entry['verdict'] if entry else 'NO VERDICT'
         print(f'- comment {key} at {bar.where(thread)} ({state}): {verdict}')
+    for key, entry in sorted(ledger.items()):
+        if key.startswith('withheld:'):
+            _, head, item = key.split(':')
+            print(f'- withheld item {item} on {head[:8]} at {entry.get("at")}: {entry["verdict"]}')
     print(bar.BAR)
 
 
@@ -55,8 +63,16 @@ def main(argv=None):
     parser.add_argument('--issue')
     parser.add_argument('--owner-said')
     parser.add_argument('--why')
+    parser.add_argument('--withheld', metavar='SHA:ITEM',
+                        help='a finding the Mac report on that head withheld, by its number in the list')
     args = parser.parse_args(argv)
-    if (args.comment is None) != (args.verdict is None):
+    if args.withheld is not None:
+        if args.verdict is not None:
+            parser.error('with --withheld, give the verdict alone, no comment id')
+        args.comment, args.verdict = None, args.comment
+        if args.verdict not in bar.VERDICTS:
+            parser.error(f'the verdict must be one of {", ".join(bar.VERDICTS)}')
+    elif (args.comment is None) != (args.verdict is None):
         parser.error('give both a comment id and a verdict, or neither to list')
     repo = args.repo.split('/')[-1]
     try:
@@ -70,6 +86,8 @@ def main(argv=None):
     except (gate.CouldNotCheck, kit_config.ConfigError, bar.LedgerError, KeyError, TypeError) as error:
         print(f'COULD NOT CHECK {repo} #{args.pr}: {error}')
         return 2
+    if args.withheld is not None:
+        return record_withheld(repo, args, ledger)
     if args.comment is None:
         listing(repo, args.pr, threads, ledger)
         return 0
@@ -79,6 +97,29 @@ def main(argv=None):
         return 1
     entry = {'verdict': args.verdict, 'why': args.why or '', 'thread': thread.get('id'), 'at': bar.where(thread),
              'recorded': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}
+    return record(repo, args, ledger, args.comment, entry)
+
+
+def record_withheld(repo, args, ledger):
+    head, _, item = args.withheld.partition(':')
+    if not re.fullmatch(r'[0-9a-f]{40}', head) or not item.isdigit():
+        print('REFUSED: --withheld takes the full head sha and the item number, as <sha>:<n>')
+        return 1
+    report = gate.mac_store(repo).parent / 'reports' / f'PR-{args.pr}-{head}.md'
+    try:
+        found = bar.withheld_findings(report.read_text(encoding='utf-8'))
+    except OSError as error:
+        print(f'COULD NOT CHECK {repo} #{args.pr}: the Mac report {report} could not be read ({type(error).__name__})')
+        return 2
+    if int(item) not in found:
+        print(f'REFUSED: the Mac report on {head} withheld no finding numbered {item}')
+        return 1
+    entry = {'verdict': args.verdict, 'why': args.why or '', 'at': found[int(item)], 'withheld_from': str(report),
+             'recorded': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}
+    return record(repo, args, ledger, bar.withheld_key(head, int(item)), entry)
+
+
+def record(repo, args, ledger, key, entry):
     if args.criterion is not None:
         entry['criterion'] = args.criterion
     if args.natural is not None:
@@ -91,13 +132,14 @@ def main(argv=None):
     if problem:
         print(f'REFUSED: {problem}\n{bar.BAR}')
         return 1
-    ledger[args.comment] = entry
+    ledger[key] = entry
     try:
         bar.save(gate.ATTESTATIONS, repo, args.pr, ledger)
     except OSError as error:
         print(f'COULD NOT CHECK {repo} #{args.pr}: the ledger could not be written ({type(error).__name__})')
         return 2
-    print(f'RECORDED {args.verdict} for comment {args.comment} at {bar.where(thread)} on {repo} #{args.pr}')
+    what = f'comment {key}' if args.withheld is None else f'withheld item {key.rsplit(":", 1)[1]} on {key.split(":")[1]}'
+    print(f'RECORDED {args.verdict} for {what} at {entry["at"]} on {repo} #{args.pr}')
     return 0
 
 

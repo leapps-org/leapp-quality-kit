@@ -93,6 +93,19 @@ class Push(unittest.TestCase):
         owner = {'verdict': 'owner-fix', 'why': 'w', 'owner_said': 'Yes, push the cleanup'}
         self.assertIsNone(bar.push_problem([finding()], {'11': owner}, HEAD, 'ALEAPP', 1))
 
+    def test_a_block_on_a_withheld_finding_of_this_head_allows_the_push(self):
+        ledger = {'11': DECLINE, bar.withheld_key(HEAD, 1): BLOCK}
+        self.assertIsNone(bar.push_problem([finding()], ledger, HEAD, 'ALEAPP', 1))
+        for other in ({'11': DECLINE, bar.withheld_key(OLD, 1): BLOCK}, {'11': DECLINE, bar.withheld_key(HEAD, 1): DECLINE}):
+            self.assertIn('a reply, not a push', bar.push_problem([finding()], other, HEAD, 'ALEAPP', 1))
+        self.assertIn('no bar verdict', bar.push_problem([finding()], {bar.withheld_key(HEAD, 1): BLOCK}, HEAD, 'ALEAPP', 1))
+
+    def test_the_withheld_list_is_read_from_its_own_section_only(self):
+        report = ('## Findings posted on this revision\n\n1. `a.py:3`: posted\n\n'
+                  '## Findings withheld from the PR, to judge here\n\n1. `b.py:7`: kept\n2. `c.py:9`: kept\n\n'
+                  '## Other\n\n3. `d.py:1`: no\n')
+        self.assertEqual(bar.withheld_findings(report), {1: 'b.py:7', 2: 'c.py:9'})
+
 
 class Gate(unittest.TestCase):
     def setUp(self):
@@ -146,6 +159,22 @@ class Triage(unittest.TestCase):
             self.assertEqual(ledger['11']['verdict'], 'decline')
             self.assertEqual(ledger['11']['thread'], 'PRRT_11')
             self.assertIn('comment 11 at a.py:5 (open): decline', self.run_triage(folder)[1])
+
+    def test_a_withheld_finding_is_recorded_from_the_report_on_its_head(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = pathlib.Path(folder) / 'store' / 'reviews.sqlite3'
+            (store.parent / 'reports').mkdir(parents=True)
+            (store.parent / 'reports' / f'PR-1-{HEAD}.md').write_text(
+                '## Findings withheld from the PR, to judge here\n\n1. `b.py:7`: kept\n', encoding='utf-8')
+            with patch.object(triage.gate, 'mac_store', return_value=store):
+                self.assertEqual(self.run_triage(folder, '--withheld', f'{HEAD}:2', 'decline', '--why', 'x')[0], 1)
+                self.assertEqual(self.run_triage(folder, '--withheld', f'{OLD}:1', 'decline', '--why', 'x')[0], 2)
+                self.assertEqual(self.run_triage(folder, '--withheld', 'abc:1', 'decline', '--why', 'x')[0], 1)
+                code, text = self.run_triage(folder, '--withheld', f'{HEAD}:1', 'block', '--criterion', '1',
+                                             '--natural', 'yes', '--why', 'x')
+                self.assertEqual(code, 0, text)
+                self.assertEqual(bar.load(pathlib.Path(folder), 'ALEAPP', 1)[bar.withheld_key(HEAD, 1)]['at'], 'b.py:7')
+                self.assertIn('withheld item 1 on aaaaaaaa at b.py:7: block', self.run_triage(folder)[1])
 
     def test_a_repo_under_another_owner_is_refused(self):
         out = io.StringIO()
