@@ -110,6 +110,7 @@ The decision is written down, not left to whoever is working the PR:
 
     python3 review-gate/bar_triage.py <repo> <pr>                       list findings and verdicts
     python3 review-gate/bar_triage.py <repo> <pr> <comment id> <verdict> ...
+    python3 review-gate/bar_triage.py <repo> <pr> --withheld <head sha>:<item> <verdict> ...
 
 A verdict is `block` (names the condition with `--criterion` and needs `--natural yes`, so crafted
 input cannot be recorded as a block), `later` (links its issue), `decline`, or `owner-fix` (below the
@@ -120,7 +121,8 @@ kept per PR under `<attestations_dir>/verdicts/`, outside the checkout.
   Without that key nothing is enforced, so older PRs are not blocked by findings from before it.
 - `bar_guard.py`, a `PreToolUse` hook, refuses a `git push` to a covered PR's branch (a contributor's
   fork too) while a finding on the PR's head has no verdict, and when every finding on the head is
-  recorded as below the bar. It refuses a reply to a finding, or resolving its thread, until the
+  recorded as below the bar, unless a finding the Mac report on that head withheld is recorded as a
+  block or an owner-fix, as a posted one would be (`--withheld`, by its number in the report's withheld list). It refuses a reply to a finding, or resolving its thread, until the
   finding has a verdict. Pushes to branches with no open PR, and ordinary commands, are not touched.
 
 A verdict is a statement by whoever records it. The tools check that it is complete and consistent,

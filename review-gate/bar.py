@@ -140,6 +140,28 @@ def missing(threads, ledger, since=None):
     return out
 
 
+WITHHELD_HEADING = '## Findings withheld from the PR, to judge here'
+WITHHELD_ITEM = re.compile(r'^(\d+)\. `([^`]+)`')
+
+
+def withheld_key(head, number):
+    """The ledger key of item number in the withheld list of the Mac report on head."""
+    return f'withheld:{head}:{number}'
+
+
+def withheld_findings(report_text):
+    """{number: 'path:line'} for the findings a Mac report kept off the PR, to be judged in the session."""
+    out, inside = {}, False
+    for line in report_text.splitlines():
+        if line.startswith('## '):
+            inside = line.strip() == WITHHELD_HEADING
+            continue
+        match = WITHHELD_ITEM.match(line) if inside else None
+        if match:
+            out[int(match.group(1))] = match.group(2)
+    return out
+
+
 def where(thread):
     return f"{thread.get('path')}:{thread.get('line') or thread.get('originalLine') or '?'}"
 
@@ -158,8 +180,11 @@ def push_problem(threads, ledger, head, repo, number):
         listed = ', '.join(f'{where(t)} (comment {finding_id(t)})' for t in unrecorded)
         return (f'{repo} #{number} has review findings on its head with no bar verdict: {listed}. Record one for each '
                 f'with bar_triage.py {repo} {number} <comment id> <verdict> before pushing.\n{BAR}')
-    if not any(allows_push(ledger[finding_id(t)]) for t in on_head):
+    # A finding the Mac reviewer kept off the PR can still be above the bar; its verdict is keyed to this head.
+    withheld = [entry for key, entry in ledger.items() if key.startswith(withheld_key(head, ''))]
+    if not any(allows_push(ledger[finding_id(t)]) for t in on_head) and not any(map(allows_push, withheld)):
         return (f'Every finding on {repo} #{number}\'s head is recorded as below the bar, so the answer is a reply, '
                 'not a push. If the owner asked for this fix in their own words, record it as owner-fix with '
-                f'--owner-said.\n{BAR}')
+                f'--owner-said. If the push answers a finding the Mac report withheld, record that one with '
+                f'--withheld {head}:<item>.\n{BAR}')
     return None
