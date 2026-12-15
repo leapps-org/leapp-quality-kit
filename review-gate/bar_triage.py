@@ -65,7 +65,7 @@ def main(argv=None):
     parser.add_argument('--why')
     parser.add_argument('--withheld', metavar='SHA:ITEM',
                         help='a finding the Mac report on that head withheld, by its number in the list')
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
     if args.withheld is not None:
         if args.verdict is not None:
             parser.error('with --withheld, give the verdict alone, no comment id')
