@@ -348,6 +348,8 @@ def review_packet(number, head, runs):
         # Replies carry corrections, so they go only when the review would otherwise be refused.
         packet["prior_inline_comments"] = [{"path": r["path"], "body": r["body"]} for r in existing
                                            if not r.get("in_reply_to_id")]
+    while packet["prior_inline_comments"] and len(json.dumps(packet)) > PACKET_LIMIT:
+        del packet["prior_inline_comments"][0]          # then the oldest findings, one at a time
     return packet
 
 

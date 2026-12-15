@@ -152,8 +152,12 @@ class PilotTest(unittest.TestCase):
             whole = worker.review_packet(1, self.head, [])
             with patch.object(worker, "PACKET_LIMIT", len(json.dumps(whole)) - 1):
                 cut = worker.review_packet(1, self.head, [])
+            with patch.object(worker, "PACKET_LIMIT", 0):
+                none = worker.review_packet(1, self.head, [])
         self.assertEqual([c["body"] for c in whole["prior_inline_comments"]], ["A finding.", "Our reply."])
         self.assertEqual([c["body"] for c in cut["prior_inline_comments"]], ["A finding."])
+        self.assertEqual(none["prior_inline_comments"], [])
+        self.assertEqual(none["diff"], whole["diff"])
 
     def test_stale_draft_and_closed(self):
         self.pr["draft"] = True
