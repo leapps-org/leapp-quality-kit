@@ -170,6 +170,7 @@ class Triage(unittest.TestCase):
                 self.assertEqual(self.run_triage(folder, '--withheld', f'{HEAD}:2', 'decline', '--why', 'x')[0], 1)
                 self.assertEqual(self.run_triage(folder, '--withheld', f'{OLD}:1', 'decline', '--why', 'x')[0], 2)
                 self.assertEqual(self.run_triage(folder, '--withheld', 'abc:1', 'decline', '--why', 'x')[0], 1)
+                self.assertEqual(self.run_triage(folder, '--withheld', f'{HEAD}:\u0661', 'decline', '--why', 'x')[0], 1)
                 code, text = self.run_triage(folder, '--withheld', f'{HEAD}:1', 'block', '--criterion', '1',
                                              '--natural', 'yes', '--why', 'x')
                 self.assertEqual(code, 0, text)

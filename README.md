@@ -122,7 +122,7 @@ kept per PR under `<attestations_dir>/verdicts/`, outside the checkout.
 - `bar_guard.py`, a `PreToolUse` hook, refuses a `git push` to a covered PR's branch (a contributor's
   fork too) while a finding on the PR's head has no verdict, and when every finding on the head is
   recorded as below the bar, unless a finding the Mac report on that head withheld is recorded as a
-  block (`--withheld`, by its number in the report's withheld list). It refuses a reply to a finding, or resolving its thread, until the
+  block or an owner-fix, as a posted one would be (`--withheld`, by its number in the report's withheld list). It refuses a reply to a finding, or resolving its thread, until the
   finding has a verdict. Pushes to branches with no open PR, and ordinary commands, are not touched.
 
 A verdict is a statement by whoever records it. The tools check that it is complete and consistent,

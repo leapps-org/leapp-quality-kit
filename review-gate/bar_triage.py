@@ -102,7 +102,7 @@ def main(argv=None):
 
 def record_withheld(repo, args, ledger):
     head, _, item = args.withheld.partition(':')
-    if not re.fullmatch(r'[0-9a-f]{40}', head) or not item.isdigit():
+    if not re.fullmatch(r'[0-9a-f]{40}', head) or not re.fullmatch(r'[0-9]{1,6}', item):
         print('REFUSED: --withheld takes the full head sha and the item number, as <sha>:<n>')
         return 1
     report = gate.mac_store(repo).parent / 'reports' / f'PR-{args.pr}-{head}.md'
