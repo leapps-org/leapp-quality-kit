@@ -75,10 +75,18 @@ def load(ledger=None):
     return rows
 
 
+def latest(ledger=None):
+    """The last verdict recorded for each repository: a later hold takes back an earlier go."""
+    last = {}
+    for r in sorted(load(ledger), key=lambda row: row['_at']):
+        last[r.get('repo', '').lower()] = r
+    return last
+
+
 def has_go(repo, ledger=None, days=GO_DAYS):
     cutoff = now() - datetime.timedelta(days=days)
-    return any(r.get('verdict') == 'go' and r.get('repo', '').lower() == repo.lower() and r['_at'] >= cutoff
-               for r in load(ledger))
+    r = latest(ledger).get(repo.lower())
+    return bool(r) and r.get('verdict') == 'go' and r['_at'] >= cutoff
 
 
 def has_recent_verdict(ledger=None, hours=SUGGEST_HOURS):
@@ -91,12 +99,13 @@ REPO_NAME = re.compile(r'\b([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]*[A-Za-z0-9
 
 def proposal_cleared(sentence, ledger=None):
     """A proposal to go upstream is cleared only by a go: for every other project's repository the sentence
-    names, a go within GO_DAYS; when it names none, any go within SUGGEST_HOURS. A hold never clears it."""
+    names, a go within GO_DAYS; when it names none, any go within SUGGEST_HOURS. A hold never clears it, and
+    a hold recorded after a go takes the go back."""
     named = [f'{o}/{r}' for o, r in REPO_NAME.findall(sentence) if not owned(o) and not o.isdigit()]
     if named:
         return all(has_go(repo, ledger) for repo in named)
     cutoff = now() - datetime.timedelta(hours=SUGGEST_HOURS)
-    return any(r.get('verdict') == 'go' and r['_at'] >= cutoff for r in load(ledger))
+    return any(r.get('verdict') == 'go' and r['_at'] >= cutoff for r in latest(ledger).values())
 
 
 def proposals(text):

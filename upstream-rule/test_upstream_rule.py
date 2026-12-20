@@ -95,6 +95,17 @@ class TriageTests(Base):
         self.assertFalse(policy.has_go('o/r'))
         self.assertTrue(policy.has_recent_verdict())
 
+    def test_a_later_hold_takes_back_a_go(self):
+        self.record('o/r', 'go', '--owner-said', 'send it', '--why', 'asked')
+        self.assertTrue(policy.has_go('o/r'))
+        self.assertTrue(policy.proposal_cleared('I recommend sending the upstream fix now.'))
+        self.record('O/R', 'hold', '--why', 'changed our mind')
+        self.assertFalse(policy.has_go('o/r'))
+        self.assertFalse(policy.proposal_cleared('I recommend sending the upstream fix now.'))
+        self.assertFalse(policy.proposal_cleared('Should I open the upstream PR on o/r?'))
+        self.record('o/r', 'go', '--owner-said', 'send it after all', '--why', 'asked again')
+        self.assertTrue(policy.has_go('o/r'))
+
     def test_an_old_go_expires(self):
         policy.LEDGER.write_text(json.dumps({'at': '2020-01-01T00:00:00+00:00', 'repo': 'o/r', 'verdict': 'go'}) + '\n')
         self.assertFalse(policy.has_go('o/r'))
