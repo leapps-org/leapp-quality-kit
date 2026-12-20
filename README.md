@@ -20,6 +20,7 @@ adapt it to your own tool.
 | `schema-watch/` | Once a day, finds new corpus keys and compares the table, column and preference names of each app store in them with the same store in the keys each module cites. Files one `audit-queue` issue per changed module; findings on keys without public metadata go to a private queue file. Never blocks a merge. | A corpus with `samples.json` registries, core checkouts, `gh` |
 | `auditor-spot-check/` | Checks the auditor: about one run in ten gets a second auditor run on a copy of the module with one false sentence planted in its notes, and a ledger records caught or missed. Never touches the real PR. | Claude Code, a core's run output |
 | `approach-review/` | Builds a packet for one PR (the issue, the diff, the changed functions, where each name is used at the base and in the other cores) for the `leapp-approach-reviewer` agent, which says whether the PR solves the problem the way the repositories already do. Advisory; the gate does not read it. | Claude Code, `gh`, core checkouts |
+| `upstream-rule/` | Two Claude Code hooks and a triage script for one rule: a defect goes to another project only when it occurred on real evidence (or its trigger is something the app or OS writes on its own) and our side cannot contain it. One hook refuses forks, PRs and issues on other owners' repositories without a recorded go; the other blocks a turn once when it proposes going upstream with none. | Claude Code, `gh`, Python 3.10+ |
 | `agents/` | The `leapp-notes-auditor` agent: an independent read of an artifact's description, notes and headers against the code and the run output. The `leapp-approach-reviewer` agent, which reads an `approach-review/` packet. | Claude Code |
 
 ## If you contribute artifacts with an AI agent
@@ -45,7 +46,7 @@ with only test activity on it. Name the image in the PR.
    `LEAPP_QUALITY_CONFIG` at another path) and fill it in: your GitHub login and numeric user id,
    which repositories each reviewer covers, any held PRs, where your core checkouts are, where the
    corpus registries are, and a work folder for output. The optional keys (`attestations_dir`, `bar_verdicts_since`,
-   `notes_audit`, `recheck_weekly_cores`, `unread_columns`, `private_queue`, `app_review_setup`) keep local state out of the checkout
+   `upstream_owned`, `upstream_ledger`, `notes_audit`, `recheck_weekly_cores`, `unread_columns`, `private_queue`, `app_review_setup`) keep local state out of the checkout
    and are described in each folder's README.
 2. For the auditor and the approach reviewer, copy `agents/leapp-notes-auditor.md` and
    `agents/leapp-approach-reviewer.md` into `~/.claude/agents/`.
@@ -66,9 +67,12 @@ The guard fails closed: if the config is missing, cannot be read, lacks `github_
 any of the five repo lists (an empty list is fine), or if `kit_config` cannot be imported, every
 merge-shaped command is denied. Ordinary commands still run.
 
+For the upstream rule, add `upstream-rule/upstream_guard.py` the same way and `upstream-rule/upstream_suggest_guard.py`
+as a `Stop` hook; `upstream-rule/README.md` says what each refuses and how a verdict is recorded.
+
 Run the tests with `python3 -m unittest discover -s <folder>` for `review-gate`, `notes-audit`,
-`number-recheck`, `mac-pr-reviewer`, `unread-columns`, `deploy`, `auditor-spot-check`, `schema-watch` and
-`approach-review`. For the Mac reviewer, see `mac-pr-reviewer/README.md`.
+`number-recheck`, `mac-pr-reviewer`, `unread-columns`, `deploy`, `auditor-spot-check`, `schema-watch`,
+`approach-review` and `upstream-rule`. For the Mac reviewer, see `mac-pr-reviewer/README.md`.
 
 ## Keeping a deployed copy current
 
