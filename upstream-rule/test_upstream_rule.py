@@ -245,6 +245,21 @@ class GuardTests(Base):
         self.record('o/r', 'hold', '--why', 'guarded here')
         self.assertIsNone(self.check(command))
 
+    def test_a_body_read_from_stdin_is_checked(self):
+        body = self.tmp / 'body.md'
+        body.write_text('Fixes a crash.\n\n- Send the fix upstream once it lands.\n')
+        gh = 'gh issue comment 3 --repo example-owner/ALEAPP --body-file -'
+        for command in (f"{gh} <<'EOF'\nFixes a crash.\nTo do: send the fix upstream.\nEOF",
+                        f"cat <<'EOF' | {gh}\nFixes a crash.\nTo do: send the fix upstream.\nEOF",
+                        f'{gh} < {body}',
+                        f'printf "To do: send the fix upstream." | {gh}'):
+            with self.subTest(command=command):
+                self.assertIn('proposes', self.check(command))
+        for command in (f"{gh} <<'EOF'\nThe decoder bug is still upstream.\nEOF",
+                        f"{gh} <<'EOF'\nFixes a crash.\nEOF\necho 'To do: send the fix upstream.'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.check(command))
+
     def test_text_that_only_mentions_upstream_passes(self):
         for body in ('The decoder bug is still upstream.', 'Bumps the pin to the upstream head.',
                      'Rebased on upstream main.', 'Refs #2566. The upstream fix and pin move are still open.'):

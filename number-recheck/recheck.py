@@ -105,10 +105,11 @@ def cited_keys(tree):
 
 # A count measured with an input the unattended run does not have: "with the recovery key", an
 # encrypted iTunes backup read with its password, "credential supplied", a tool option such as
-# "with --keychain", or a different input named as "run -t raw on <file>" or "run as raw input".
+# "with --keychain", a different input named as "run -t raw on <file>" or "run as raw input", or part
+# of the image, as "run on the diagnostic files alone".
 NEEDS_INPUT_RE = re.compile(r"\bwith (?:the|a|an) [^|]*\bkey\b|\bencrypted iTunes backup\b"
                             r"|\bcredential supplied\b|\bwith --[a-z][\w-]*|\brun -t \w+ on\b"
-                            r"|\brun as raw input\b", re.I)
+                            r"|\brun as raw input\b|\brun on [^|]*\balone\b", re.I)
 # The validator's own row-count read (validate_sample_data.py ROW_COUNT_RE, first match wins).
 ROW_COUNT_RE = re.compile(r"(\d[\d,]*)\s+rows?\b", re.I)
 
