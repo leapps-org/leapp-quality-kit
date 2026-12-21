@@ -44,7 +44,8 @@ Each registry is `{"version": 1, "samples": {"<key>": {"match": {"zip": "<file r
 A core can pin a reader to one git commit (ALEAPP does, in `requirements-msl-lock.txt`). Before the run
 the check compares those commits with the ones installed for the Python that runs it. When any differ,
 a different count or an error in a module that imports one of those readers is listed in the report
-under "Reader versions that differ" and never filed. To check those modules, run the core's
+under "Reader versions that differ" and never filed. A key
+with no other difference is then "could not check", not matched. To check those modules, run the core's
 `admin/scripts/install_requirements.py` with that Python, then run the keys again.
 
 ## Prove it can fail before you trust it

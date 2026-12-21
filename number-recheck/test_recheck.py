@@ -280,6 +280,12 @@ class ReaderPins(unittest.TestCase):
     def test_modules_that_import_the_reader(self):
         self.assertEqual(recheck.modules_using(self.tree, {'some_reader'}), {'direct.py', 'dynamic.py', 'through.py'})
 
+    def test_an_import_cycle_hides_nothing(self):
+        art = self.tree / 'scripts' / 'artifacts'
+        (art / 'a_first.py').write_text('import scripts.artifacts.b_second\nimport some_reader\n')
+        (art / 'b_second.py').write_text('import scripts.artifacts.a_first\n')
+        self.assertLessEqual({'a_first.py', 'b_second.py'}, recheck.modules_using(self.tree, {'some_reader'}))
+
     def check(self, stale_modules):
         text = ("ERROR direct.py:a declares 39 row(s) for 'k1' but the run's LAVA output holds 0\n"
                 "--run 'k1': compared 1 artifact(s)\n1 error(s), 0 warning(s)\n")
@@ -290,7 +296,8 @@ class ReaderPins(unittest.TestCase):
     def test_a_difference_with_another_reader_version_is_set_aside_and_reported(self):
         self.assertEqual(self.check(frozenset())['status'], 'drifted')
         result = self.check({'direct.py'})
-        self.assertEqual((result['status'], result['drifts']), ('matched', []))
+        self.assertEqual((result['status'], result['drifts']), ('could not check', []))
+        self.assertIn('1 difference(s)', result['run_errors'][0])
         self.assertEqual([d['artifact'] for d in result['other_reader']], ['a'])
         with tempfile.TemporaryDirectory() as d:
             recheck.write_report(pathlib.Path(d), 'ALEAPP', 'abc', [result], [], [], [], {'some_reader': (self.A, None)})

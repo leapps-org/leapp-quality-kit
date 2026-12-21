@@ -209,19 +209,22 @@ def imports_of(path):
 def modules_using(tree, packages):
     """Artifact files that import one of the packages, directly or through the core's own code."""
     tree = Path(tree)
-    seen = {}
-
-    def reaches(path):
-        if path in seen:
-            return seen[path]
-        seen[path] = False  # an import cycle ends here
-        for name in imports_of(path):
-            own = tree / (name.replace(".", "/") + ".py")
-            if name.split(".")[0] in packages or (own.is_file() and reaches(own)):
-                seen[path] = True
-                break
-        return seen[path]
-    return {p.name for p in sorted((tree / "scripts" / "artifacts").glob("*.py")) if reaches(p)}
+    artifacts = sorted((tree / "scripts" / "artifacts").glob("*.py"))
+    imports, todo = {}, list(artifacts)
+    while todo:
+        path = todo.pop()
+        if path not in imports:
+            names = imports_of(path)
+            own = {p for p in (tree / (name.replace(".", "/") + ".py") for name in names) if p.is_file()}
+            imports[path] = (any(name.split(".")[0] in packages for name in names), own)
+            todo.extend(own)
+    using = {path for path, (direct, _) in imports.items() if direct}
+    grew = True
+    while grew:     # until no more files are added, so an import cycle cannot hide one
+        more = {path for path, (_, own) in imports.items() if path not in using and own & using}
+        using |= more
+        grew = bool(more)
+    return {p.name for p in artifacts if p in using}
 
 
 # The per-artifact lines every core's main script logs (aleapp.py, ileapp.py, rleapp.py, vleapp.py,
@@ -387,6 +390,11 @@ def check_key(tree, key, registry, workdir, userbase, stale_modules=frozenset())
         status = "could not check"
     elif drifts or crashes:
         status = "drifted"
+    elif other_reader:
+        # Everything else on the key matched, but a key with something unchecked is not a pass.
+        status = "could not check"
+        run_lines = [f"{len(other_reader)} difference(s) in modules that use a reader version the core does "
+                     "not pin; the other counts matched"]
     else:
         status = "matched"
     return {"key": key, "registry": str(registry), "status": status, "seconds": seconds,
