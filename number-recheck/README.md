@@ -39,6 +39,14 @@ The core checkout is read from `<repos_dir>/<core>`. Output goes to
 
 Each registry is `{"version": 1, "samples": {"<key>": {"match": {"zip": "<file relative to the registry>", "sha256": "..."}, ...}}}`.
 
+## Reader versions
+
+A core can pin a reader to one git commit (ALEAPP does, in `requirements-msl-lock.txt`). Before the run
+the check compares those commits with the ones installed for the Python that runs it. When any differ,
+a different count or an error in a module that imports one of those readers is listed in the report
+under "Reader versions that differ" and never filed. To check those modules, run the core's
+`admin/scripts/install_requirements.py` with that Python, then run the keys again.
+
 ## Prove it can fail before you trust it
 
 Run it once on two keys you know match. Then, in a throwaway worktree, raise one declared count

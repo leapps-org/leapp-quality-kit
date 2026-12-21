@@ -249,6 +249,56 @@ class DatabaseErrorBlame(unittest.TestCase):
             self.assertIsNone(recheck.caught_error_re(d))
 
 
+class ReaderPins(unittest.TestCase):
+    A, B = 'a' * 40, 'b' * 40
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.tree = pathlib.Path(self.dir.name)
+        art = self.tree / 'scripts' / 'artifacts'
+        art.mkdir(parents=True)
+        (self.tree / 'requirements-lock.txt').write_text(
+            f'# old_reader @ git+https://example.invalid/o.git@{self.B}\n'
+            f'some-reader @ git+https://example.invalid/r.git@{self.A}\nplain==1.0\n')
+        (art / 'direct.py').write_text('def f():\n    from some_reader import x\n    return x\n')
+        (art / 'dynamic.py').write_text("import importlib\nM = importlib.import_module('some_reader.sub')\n")
+        (art / 'through.py').write_text('from scripts.helper import y\n')
+        (art / 'other.py').write_text('# some_reader is only named here\nimport json\n')
+        (self.tree / 'scripts' / 'helper.py').write_text('import some_reader\nimport scripts.artifacts.through\n')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_only_a_different_commit_is_stale(self):
+        self.assertEqual(recheck.git_pins(self.tree), {'some_reader': self.A})
+        with patch.object(recheck, 'installed_commit', return_value=self.A):
+            self.assertEqual(recheck.stale_pins(self.tree), {})
+        for have in (self.B, None):
+            with patch.object(recheck, 'installed_commit', return_value=have):
+                self.assertEqual(recheck.stale_pins(self.tree), {'some_reader': (self.A, have)})
+
+    def test_modules_that_import_the_reader(self):
+        self.assertEqual(recheck.modules_using(self.tree, {'some_reader'}), {'direct.py', 'dynamic.py', 'through.py'})
+
+    def check(self, stale_modules):
+        text = ("ERROR direct.py:a declares 39 row(s) for 'k1' but the run's LAVA output holds 0\n"
+                "--run 'k1': compared 1 artifact(s)\n1 error(s), 0 warning(s)\n")
+        recheck.sample_values.cache_clear()
+        with tempfile.TemporaryDirectory() as out, patch.object(recheck, 'run', return_value=Done(text)):
+            return recheck.check_key(self.tree, 'k1', 'samples.json', pathlib.Path(out), '', stale_modules)
+
+    def test_a_difference_with_another_reader_version_is_set_aside_and_reported(self):
+        self.assertEqual(self.check(frozenset())['status'], 'drifted')
+        result = self.check({'direct.py'})
+        self.assertEqual((result['status'], result['drifts']), ('matched', []))
+        self.assertEqual([d['artifact'] for d in result['other_reader']], ['a'])
+        with tempfile.TemporaryDirectory() as d:
+            recheck.write_report(pathlib.Path(d), 'ALEAPP', 'abc', [result], [], [], [], {'some_reader': (self.A, None)})
+            text = (pathlib.Path(d) / 'report.md').read_text()
+        self.assertIn('- some_reader: pinned aaaaaaaa, installed none from git', text)
+        self.assertIn('- direct.py a on k1: declares 39, main gives 0', text)
+
+
 class NotRegisteredNoise(unittest.TestCase):
     def test_the_line_names_the_key(self):
         line = "ERROR    corpus 'other_key' is cited by 3 artifact(s) but is not in the registry (first: a.py:a)"
