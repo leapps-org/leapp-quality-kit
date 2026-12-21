@@ -38,7 +38,8 @@ whoever records it: write what is true.
   resolved from a plain assignment or a `for` loop in the same command; otherwise it is refused.
 - Refuses text we publish with gh that proposes going upstream (pr and issue create, comment, edit,
   review, close `--comment`, pr merge `--body`, gh api `body` and `title` fields), on any repository,
-  unless a verdict of either kind was recorded in the last 6 hours.
+  unless a verdict of either kind was recorded in the last 6 hours. For a body read from stdin it reads
+  the heredoc or the `<` file in the command; it cannot see what another program pipes in.
 - Reads shell scripts the command runs by path. A heredoc fed to a program (python3, node, jq and the
   like) is that program's text and is not read as commands.
 - Without a readable config it refuses commands that reach GitHub and lets every other command run.

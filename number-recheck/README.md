@@ -56,8 +56,8 @@ module with an open issue carrying its marker is skipped, so repeated runs do no
 `--dry-run` prints what would be filed. A count declared for a run with an input the unattended run
 does not have is listed under "needs an input" and never filed. The check reads that from the
 `sample_data` value only: "with the ... key", "encrypted iTunes backup", "credential supplied", a
-tool option ("with --keychain"), "run -t raw on <file>" or "run as raw input". A condition stated
-only in the notes is not seen, so put it in the value.
+tool option ("with --keychain"), "run -t raw on <file>", "run as raw input" or "run on ... alone". A
+condition stated only in the notes is not seen, so put it in the value.
 
 ## The tool run log
 

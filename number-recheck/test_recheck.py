@@ -81,7 +81,8 @@ class NeedsInput(unittest.TestCase):
                       'Windows 11 | 12 rows (with --windows-user-password)',
                       'iOS 18 | 1 row (run with --keychain)',
                       'test volume; run -t raw on disk.vhd | 4 rows',
-                      'flash image inside the zip, run as raw input | 1 row'):
+                      'flash image inside the zip, run as raw input | 1 row',
+                      'iOS 12.4 | 1 row (run on the diagnostic files alone)'):
             with self.subTest(value=value):
                 self.assertTrue(recheck.NEEDS_INPUT_RE.search(value))
 

@@ -144,6 +144,27 @@ def api_path(args):
     return ''
 
 
+HEREDOC = re.compile(r'<<-?\s*(["\']?)([A-Za-z_][A-Za-z0-9_]*)\1')
+INPUT_FILE = re.compile(r'(?<![<\d])<\s*([^\s<>;&|()]+)')
+
+
+def stdin_text(text, start, seg, cwd):
+    """What the gh call at start reads on stdin, as far as the command shows it: the rest of its line, with
+    a heredoc on that line, and a file given with <. The output of another program is not known here."""
+    first = text.rfind('\n', 0, start) + 1
+    end = text.find('\n', start + len(seg))
+    end = len(text) if end < 0 else end
+    got = [text[first:end]]
+    for m in HEREDOC.finditer(text[first:end]):
+        for line in text[end + 1:].split('\n'):
+            if line.strip() == m.group(2):
+                break
+            got.append(line)
+    for m in INPUT_FILE.finditer(seg):
+        got.append(read_file(m.group(1).strip('"\''), cwd) or '')
+    return '\n'.join(got)
+
+
 def read_file(name, cwd):
     p = pathlib.Path(name).expanduser()
     if not p.is_absolute():
@@ -345,7 +366,9 @@ def check(text, cwd, depth=0):
         if (group, sub) in TEXT_SUBCOMMANDS:
             body = '\n'.join(v for v in (option(rest, '--body', '-b'), option(rest, '--comment', '-c')) if v)
             body_file = option(rest, '--body-file', '-F')
-            if body_file and body_file != '-':
+            if body_file == '-':
+                body += '\n' + stdin_text(text, m.start(), seg, here)
+            elif body_file:
                 body += '\n' + (read_file(body_file, here) or '')
             title = option(rest, '--title', '-t') or ''
             problem = text_problem(title + '\n' + body, f'gh {group} {sub}')
