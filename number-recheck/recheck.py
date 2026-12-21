@@ -23,6 +23,7 @@ import ast
 import concurrent.futures
 import datetime
 import functools
+import importlib.metadata
 import json
 import os
 import re
@@ -152,6 +153,80 @@ def declared_counts(tree, key):
     return out
 
 
+# A git dependency a core pins to one commit: "name @ git+https://...@<40 hex>".
+GIT_PIN_RE = re.compile(r"^\s*(?P<name>[A-Za-z0-9][\w.-]*)\s*@\s*git\+\S+@(?P<commit>[0-9a-f]{40})\b", re.M)
+
+
+def import_name(name):
+    return name.lower().replace("-", "_").replace(".", "_")
+
+
+def git_pins(tree):
+    """import name -> commit, for every git dependency the core's requirements files pin."""
+    pins = {}
+    for path in sorted(Path(tree).glob("requirements*.txt")):
+        for m in GIT_PIN_RE.finditer(path.read_text(encoding="utf-8")):
+            pins[import_name(m.group("name"))] = m.group("commit")
+    return pins
+
+
+def installed_commit(name):
+    """The commit pip recorded for an installed git dependency, or None when it is not installed or
+    was not installed from git. The run uses this same Python and user base."""
+    try:
+        text = importlib.metadata.distribution(name).read_text("direct_url.json")
+        return json.loads(text or "{}").get("vcs_info", {}).get("commit_id")
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        return None
+
+
+def stale_pins(tree):
+    """import name -> (pinned commit, installed commit or None) where the two differ."""
+    pairs = {name: (commit, installed_commit(name)) for name, commit in git_pins(tree).items()}
+    return {name: pair for name, pair in pairs.items() if pair[0] != pair[1]}
+
+
+def imports_of(path):
+    """Every module name a file imports, at the top or inside a function, and by import_module('x')."""
+    try:
+        parsed = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return set()
+    names = set()
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module)
+            names.update(f"{node.module}.{a.name}" for a in node.names)
+        elif (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+              and isinstance(node.args[0].value, str)
+              and getattr(node.func, "attr", getattr(node.func, "id", "")) in ("import_module", "__import__")):
+            names.add(node.args[0].value)
+    return names
+
+
+def modules_using(tree, packages):
+    """Artifact files that import one of the packages, directly or through the core's own code."""
+    tree = Path(tree)
+    artifacts = sorted((tree / "scripts" / "artifacts").glob("*.py"))
+    imports, todo = {}, list(artifacts)
+    while todo:
+        path = todo.pop()
+        if path not in imports:
+            names = imports_of(path)
+            own = {p for p in (tree / (name.replace(".", "/") + ".py") for name in names) if p.is_file()}
+            imports[path] = (any(name.split(".")[0] in packages for name in names), own)
+            todo.extend(own)
+    using = {path for path, (direct, _) in imports.items() if direct}
+    grew = True
+    while grew:     # until no more files are added, so an import cycle cannot hide one
+        more = {path for path, (_, own) in imports.items() if path not in using and own & using}
+        using |= more
+        grew = bool(more)
+    return {p.name for p in artifacts if p in using}
+
+
 # The per-artifact lines every core's main script logs (aleapp.py, ileapp.py, rleapp.py, vleapp.py,
 # dleapp.py): "[n/N] name [module] artifact started at ...", or "[-] name [module] ..." for the
 # unnumbered ones, then "name [module] artifact completed in ..." or "... artifact failed after ...".
@@ -260,8 +335,9 @@ def blame_database_errors(run_lines, log_text, caught):
     return blamed, [l for l in run_lines if l not in guard]
 
 
-def check_key(tree, key, registry, workdir, userbase):
-    """Run the core's own validator on one key. Returns a result dict."""
+def check_key(tree, key, registry, workdir, userbase, stale_modules=frozenset()):
+    """Run the core's own validator on one key. Returns a result dict. A difference in one of
+    stale_modules is set aside: it ran with a reader version the core does not pin."""
     keydir = workdir / "keys" / key
     keydir.mkdir(parents=True, exist_ok=True)
     (keydir / "home").mkdir(exist_ok=True)
@@ -307,16 +383,24 @@ def check_key(tree, key, registry, workdir, userbase):
             block = blocks.get(d["artifact"])
             if d["actual"] == "0" and block and block["no_file"]:
                 d["no_file"] = True
+    other_reader = [d for d in drifts + crashes if d["module"] in stale_modules]
+    drifts = [d for d in drifts if d["module"] not in stale_modules]
+    crashes = [c for c in crashes if c["module"] not in stale_modules]
     if run_lines or compared is None or summary is None:
         status = "could not check"
     elif drifts or crashes:
         status = "drifted"
+    elif other_reader:
+        # Everything else on the key matched, but a key with something unchecked is not a pass.
+        status = "could not check"
+        run_lines = [f"{len(other_reader)} difference(s) in modules that use a reader version the core does "
+                     "not pin; the other counts matched"]
     else:
         status = "matched"
     return {"key": key, "registry": str(registry), "status": status, "seconds": seconds,
             "exit": done.returncode, "compared": int(compared.group(1)) if compared else None,
             "drifts": drifts, "needs_input": needs_input, "crashes": crashes, "hollow": hollow,
-            "db_errors": db_errors,
+            "db_errors": db_errors, "other_reader": other_reader,
             "tool_log": str(logs[-1]) if logs else None,
             "run_errors": run_lines[:25], "other_errors": other_errors,
             "log": str(keydir / "validate.log")}
@@ -337,7 +421,7 @@ def crash_line(c, prefix="", message=True):
     return f"- {prefix}{c['artifact']} on {c['key']}: declares {c['declared']}, the artifact raised {raised}"
 
 
-def write_report(out, core, commit, results, missing, dupes, structure_errors):
+def write_report(out, core, commit, results, missing, dupes, structure_errors, stale=None):
     by_status = {s: [r for r in results if r["status"] == s] for s in ("matched", "drifted", "could not check")}
     modules = {}
     for r in by_status["drifted"]:
@@ -360,6 +444,16 @@ def write_report(out, core, commit, results, missing, dupes, structure_errors):
         lines += ["## Artifacts that raised an error on a key they declare a count for", ""]
         for c in sorted(crashed, key=lambda x: (x["module"], x["artifact"], x["key"])):
             lines.append(crash_line(c, f"{c['module']} "))
+        lines.append("")
+    if stale:
+        lines += ["## Reader versions that differ from the ones the core pins", "",
+                  "Differences in the modules that use these readers were not checked and are not filed. "
+                  "Install the pinned versions and run the keys again.", ""]
+        lines += [f"- {name}: pinned {want[:8]}, installed {have[:8] if have else 'none from git'}"
+                  for name, (want, have) in sorted(stale.items())]
+        for d in sorted((d for r in results for d in r.get("other_reader", [])),
+                        key=lambda x: (x["module"], x["artifact"], x["key"])):
+            lines.append(crash_line(d, f"{d['module']} ") if "error" in d else drift_line(d, f"{d['module']} "))
         lines.append("")
     needs = [(r["key"], d) for r in results for d in r.get("needs_input", [])]
     if needs:
@@ -525,9 +619,15 @@ def main():
         runnable = [k for k in keys if k in reg_of]
         print(f"{args.core} at {commit}: {len(runnable)} key(s) to run, {len(missing)} not registered, "
               f"jobs {args.jobs}", flush=True)
+        stale = stale_pins(tree)
+        # The pinned readers depend on each other, so one that differs can change what any of them returns.
+        stale_modules = modules_using(tree, set(git_pins(tree))) if stale else set()
+        for name, (want, have) in sorted(stale.items()):
+            print(f"  {name}: pinned {want[:8]}, installed {have[:8] if have else 'none from git'}; differences in "
+                  f"{len(stale_modules)} module(s) will not be filed", flush=True)
         results = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures = {pool.submit(check_key, tree, k, reg_of[k], out, userbase): k for k in runnable}
+            futures = {pool.submit(check_key, tree, k, reg_of[k], out, userbase, stale_modules): k for k in runnable}
             for f in concurrent.futures.as_completed(futures):
                 r = f.result()
                 results.append(r)
@@ -537,7 +637,7 @@ def main():
         # other registries as "not in the registry". A key that some registry holds is not missing.
         structure = sorted({e for r in results for e in r["other_errors"]
                             if not ((m := NOT_REGISTERED_RE.search(e)) and m.group("key") in reg_of)})[:50]
-        write_report(out, args.core, commit, results, missing, dupes, structure)
+        write_report(out, args.core, commit, results, missing, dupes, structure, stale)
         print(f"report: {out / 'report.md'}")
         if args.file_issues:
             file_issues(owner, args.core, commit, results, args.dry_run)
