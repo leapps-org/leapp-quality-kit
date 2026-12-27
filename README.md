@@ -94,12 +94,14 @@ warning (its answer does not change), so a refresh that stopped shows up at the 
 Exit 0 prints a merge command pinned to the head commit with `--match-head-commit`. Exit 1 lists
 what blocks. Exit 2 means it could not check, which counts as blocked. It never merges or posts.
 
-Two flags record a person's decision for one exact commit: `--mac-report-read <sha>` (the private
-review report was read and addressed) and `--owner-approved <sha>` (the owner approved a
-contributor PR, a held PR, or a high-severity thread someone other than the reviewer resolved).
+Three flags record a person's decision for one exact commit: `--mac-report-read <sha>` (the private
+review report was read and addressed), `--owner-approved <sha>` (the owner approved a
+contributor PR, a held PR, or a high-severity thread someone other than the reviewer resolved) and
+`--unreviewed-accepted <sha>` (the owner accepted a commit that the Mac reviewer did not review,
+as it was too large).
 
 `wait_gate.py` reruns the gate every five minutes for up to two hours and exits when there is
-something to act on. It never merges and never passes those two flags.
+something to act on. It never merges and never passes those flags.
 
 ## The merge bar for review findings
 
