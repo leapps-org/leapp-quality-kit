@@ -37,6 +37,8 @@ APP_REVIEW_LIVE = set()
 KNOWN_REPOS = set()
 HOLDS = {}
 MAC_STORE = ''
+# How the reviewer's worker starts what it stores for a commit that it did not give to the model.
+NOT_REVIEWED = 'Not reviewed:'
 REPO_OWNERS = {}
 # Findings opened at or after this time need a bar verdict (bar_triage.py). None: not enforced.
 BAR_SINCE = None
@@ -222,18 +224,24 @@ def mac_store(repo):
     return kit_config.expand(MAC_STORE.format(repo=repo))
 
 
-def mac_review_done(repo, number, head, store=None):
+def mac_review_result(repo, number, head, store=None):
+    """What the Mac reviewer stored for this commit, or None while it has stored nothing."""
     path = store or mac_store(repo)
     if not path.is_file():
         raise CouldNotCheck(f'The Mac review database for {repo} is not on this machine')
     try:
         con = sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True, timeout=10)
         try:
-            return con.execute('SELECT 1 FROM reviews WHERE pr=? AND head=?', (number, head)).fetchone() is not None
+            row = con.execute('SELECT result FROM reviews WHERE pr=? AND head=?', (number, head)).fetchone()
+            return None if row is None else str(row[0] or '')
         finally:
             con.close()
     except sqlite3.Error as error:
         raise CouldNotCheck(f'The Mac review database could not be read ({type(error).__name__})') from error
+
+
+def mac_review_done(repo, number, head, store=None):
+    return mac_review_result(repo, number, head, store) is not None
 
 
 def verdict_problems(repo, number, threads, ledger, since):
@@ -246,7 +254,8 @@ def verdict_problems(repo, number, threads, ledger, since):
             for t in bar.missing(threads, ledger or {}, since)]
 
 
-def decide(pr, runs, statuses, threads, mac_done, mac_report_read=None, owner_approved=None, ledger=None):
+def decide(pr, runs, statuses, threads, mac_done, mac_report_read=None, owner_approved=None, ledger=None,
+           mac_result='', unreviewed_accepted=None):
     repo, head = pr['repo'], pr['head']
     route = route_for(repo, pr['author_id'])
     problems = []
@@ -264,6 +273,10 @@ def decide(pr, runs, statuses, threads, mac_done, mac_report_read=None, owner_ap
     elif route.startswith('mac'):
         if not mac_done:
             problems.append('Mac review has not finished on this commit')
+        elif mac_result.lstrip().startswith(NOT_REVIEWED) and unreviewed_accepted != head:
+            problems.append('The Mac reviewer did not review this commit: '
+                            f'{mac_result.strip().splitlines()[0]} Split the PR. If it cannot be split, ask the owner, and '
+                            f'only after the owner accepts this commit without a review, rerun with --unreviewed-accepted {head}')
         elif mac_report_read != head:
             problems.append(f'Read the Mac review report, address it, then rerun with --mac-report-read {head}')
     problems += thread_problems(threads, route, owner_approved == head)
@@ -313,6 +326,9 @@ def read_threads(repo, number):
         cursor = block['pageInfo']['endCursor']
 
 
+ATTESTED = ('mac_report_read', 'owner_approved', 'unreviewed_accepted')
+
+
 def attestation_path(repo, number, head):
     return ATTESTATIONS / f'{repo}-{number}-{head}.json'
 
@@ -325,7 +341,7 @@ def load_attestation(repo, number, head):
         return {}
     if not isinstance(data, dict):
         return {}
-    return {key: value for key, value in data.items() if key in ('mac_report_read', 'owner_approved') and value == head}
+    return {key: value for key, value in data.items() if key in ATTESTED and value == head}
 
 
 def save_attestation(repo, number, head, recorded):
@@ -343,6 +359,8 @@ def main(argv=None):
     parser.add_argument('--owner-approved', metavar='SHA',
                         help='the owner approved merging this PR at this commit (contributor PRs, holds, '
                              'and a P0 or P1 that someone other than Greptile resolved)')
+    parser.add_argument('--unreviewed-accepted', metavar='SHA',
+                        help='the owner accepted merging this commit although the Mac reviewer did not review it')
     args = parser.parse_args(argv)
     repo = args.repo.split('/')[-1]
     try:
@@ -357,15 +375,17 @@ def main(argv=None):
         statuses = gh('api', f"repos/{owner_for(repo)}/{repo}/commits/{pr['head']}/status")['statuses']
         threads = read_threads(repo, args.pr)
         route = route_for(repo, pr['author_id'])
-        mac_done = mac_review_done(repo, args.pr, pr['head']) if route.startswith('mac') else False
+        mac_result = mac_review_result(repo, args.pr, pr['head']) if route.startswith('mac') else None
         recorded = load_attestation(repo, args.pr, pr['head'])
-        for field, value in (('mac_report_read', args.mac_report_read), ('owner_approved', args.owner_approved)):
+        for field in ATTESTED:
+            value = getattr(args, field)
             if value == pr['head']:
                 recorded[field] = value
         save_attestation(repo, args.pr, pr['head'], recorded)
         ledger = bar.load(ATTESTATIONS, repo, args.pr) if BAR_SINCE is not None else {}
-        route, problems = decide(pr, runs, statuses, threads, mac_done, recorded.get('mac_report_read'),
-                                 recorded.get('owner_approved'), ledger)
+        route, problems = decide(pr, runs, statuses, threads, mac_result is not None, recorded.get('mac_report_read'),
+                                 recorded.get('owner_approved'), ledger, mac_result or '',
+                                 recorded.get('unreviewed_accepted'))
         if read_pr(repo, args.pr)['head'] != pr['head']:
             raise CouldNotCheck('The PR head moved during the check')
     except (CouldNotCheck, kit_config.ConfigError, bar.LedgerError, KeyError, TypeError, ValueError) as error:
